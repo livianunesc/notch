@@ -1,0 +1,350 @@
+import { createServer } from 'node:http';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, readFile, writeFile, rename, rm, mkdtemp } from 'node:fs/promises';
+import { resolve, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { institutions, extractPdf, extractLayout, questionLayout, suggestQuestions, validateReview, report } from './exam.js';
+
+const run = promisify(execFile);
+const publicDir = fileURLToPath(new URL('./public/', import.meta.url));
+const indexFile = fileURLToPath(new URL('./index.html', import.meta.url));
+const encode = JSON.stringify;
+const decode = JSON.parse;
+const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+const publicExam = exam => ({
+  id: exam.id, meta: exam.meta, status: exam.status, pageCount: exam.page_count,
+  essayPage: exam.essay_page, documentAvailable: !!exam.booklet
+});
+
+function fail(status, message) {
+  throw Object.assign(new Error(message), { status });
+}
+
+async function body(req, limit = 100_000) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) fail(413, 'O arquivo excede o limite de importação.');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+async function json(req) {
+  try { return decode(await body(req)); }
+  catch (error) {
+    if (error.status) throw error;
+    fail(400, 'Dados inválidos.');
+  }
+}
+
+function metadata(form) {
+  const institution = form.get('institution');
+  const official = Object.hasOwn(institutions, institution) && institutions[institution];
+  const year = Number(form.get('year'));
+  const day = Number(form.get('day'));
+  const duration = Number(form.get('duration'));
+  const count = institution === 'Inep' ? 90 : Number(form.get('count'));
+  const edition = String(form.get('edition') ?? '').trim();
+  const phase = String(form.get('phase') ?? '').trim();
+  const version = String(form.get('version') ?? '').trim();
+  const bookletSource = String(form.get('bookletSource') ?? '').trim();
+  const keySource = String(form.get('keySource') ?? '').trim();
+  const officialHost = {
+    Inep: /(^|\.)(inep\.gov\.br|gov\.br)$/,
+    FUVEST: /(^|\.)fuvest\.br$/,
+    Comvest: /(^|\.)unicamp\.br$/,
+    Vunesp: /(^|\.)vunesp\.com\.br$/
+  };
+  function validSource(source) {
+    try {
+      const url = new URL(source);
+      return url.protocol === 'https:' && !url.username && !url.password &&
+        source.length <= 600 && officialHost[institution]?.test(url.hostname);
+    } catch { return false; }
+  }
+  if (!official || !Number.isInteger(year) || year < 1998 || year > 2100 ||
+      ![1, 2].includes(day) || !Number.isInteger(duration) || duration < 30 || duration > 720 ||
+      !Number.isInteger(count) || count < 1 || count > 200 ||
+      [edition, phase, version].some(value => !value || value.length > 60) ||
+      !validSource(bookletSource) || !validSource(keySource)) {
+    fail(400, 'Confira instituição, duração, identificação do caderno e links HTTPS oficiais.');
+  }
+  return {
+    institution, exam: official.exam, year, day, duration, count, edition, phase, version,
+    bookletSource, keySource, consulted: new Date().toISOString().slice(0, 10),
+    essay: institution === 'Inep' ? day === 1 : form.has('essay'),
+    alternatives: institution === 'Comvest' ? 'ABCD' : 'ABCDE',
+    scoring: institution === 'Inep' ? 'Acertos entre questões válidas. Questões anuladas ficam fora do denominador.' :
+      'Acertos brutos entre questões válidas. A pontuação oficial da instituição requer conferência.'
+  };
+}
+
+function checkPrintedVersion(meta, booklet, key) {
+  if (meta.institution !== 'Inep') return;
+  const color = /\b(AZUL|AMAREL[AO]|BRANC[AO]|ROS[AO]|CINZA|VERDE|LARANJA|ROX[AO])\b/i;
+  const identity = document => {
+    const lines = document.split('\n').filter(line => /\bCADERNO\b/i.test(line));
+    return {
+      number: lines.map(line => line.match(/\bCADERNO\s*(?:N[º°.]\s*)?(\d+)\b/i)?.[1]).find(Boolean),
+      color: lines.map(line => line.match(color)?.[1].toUpperCase()).find(Boolean)
+    };
+  };
+  const expected = identity('CADERNO ' + meta.version.replace(/^caderno\s+/i, ''));
+  const printed = [booklet, key].map(document => identity(document.slice(0, 2).join('\n')));
+  for (const field of ['number', 'color']) {
+    const identifiers = [expected, ...printed].map(item => item[field]).filter(Boolean)
+      .map(value => field === 'number' ? Number(value) : value.replace(/^(AMAREL|BRANC|ROS|ROX)[AO]$/, '$1'));
+    if (new Set(identifiers).size > 1) fail(400, 'A identificação impressa nos PDFs diverge da versão informada.');
+  }
+}
+
+export async function createApp({ directory = resolve('data'), clock = Date.now } = {}) {
+  await mkdir(directory, { recursive: true });
+  const db = new DatabaseSync(join(directory, 'provas.sqlite'));
+  db.exec(`
+    PRAGMA journal_mode=WAL;
+    CREATE TABLE IF NOT EXISTS exams (
+      id TEXT PRIMARY KEY, owner TEXT NOT NULL, identity TEXT NOT NULL, meta TEXT NOT NULL,
+      status TEXT NOT NULL, booklet BLOB NOT NULL, answer_key BLOB NOT NULL, booklet_hash TEXT NOT NULL,
+      key_hash TEXT NOT NULL, page_count INTEGER NOT NULL, essay_page INTEGER, questions TEXT NOT NULL,
+      UNIQUE(owner, identity)
+    );
+    CREATE TABLE IF NOT EXISTS attempts (
+      id TEXT PRIMARY KEY, owner TEXT NOT NULL, exam_id TEXT NOT NULL, language TEXT NOT NULL,
+      started INTEGER NOT NULL, deadline INTEGER NOT NULL, finished INTEGER,
+      answers TEXT NOT NULL DEFAULT '{}', marked TEXT NOT NULL DEFAULT '[]',
+      essay TEXT NOT NULL DEFAULT '', current TEXT NOT NULL DEFAULT '', revision INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS attempts_owner ON attempts(owner, started);
+  `);
+  const getExam = (id, owner) => {
+    const exam = db.prepare('SELECT * FROM exams WHERE id=? AND owner=?').get(id, owner);
+    if (!exam) fail(404, 'Prova indisponível.');
+    exam.meta = decode(exam.meta);
+    return exam;
+  };
+  const getAttempt = (id, owner) => {
+    let attempt = db.prepare('SELECT * FROM attempts WHERE id=? AND owner=?').get(id, owner);
+    if (!attempt) fail(404, 'Tentativa indisponível.');
+    if (attempt.finished === null && attempt.deadline <= clock()) {
+      db.prepare('UPDATE attempts SET finished=deadline WHERE id=? AND finished IS NULL').run(id);
+      attempt.finished = attempt.deadline;
+    }
+    return attempt;
+  };
+  const questions = (exam, attempt) => decode(exam.questions).filter(q => !q.language || q.language === attempt.language);
+  function attemptView(attempt, exam) {
+    const rows = questions(exam, attempt);
+    const answers = decode(attempt.answers);
+    return {
+      id: attempt.id, exam: publicExam(exam), language: attempt.language, started: attempt.started,
+      deadline: attempt.deadline, finished: attempt.finished, now: clock(), answers,
+      marked: decode(attempt.marked), essay: attempt.essay, current: attempt.current, revision: attempt.revision,
+      questions: rows.map(({ key, ...question }) => question),
+      result: attempt.finished === null ? null : report(rows, answers)
+    };
+  }
+
+  async function importExam(req, owner) {
+    if (!req.headers['content-type']?.startsWith('multipart/form-data;')) fail(400, 'Envie o formulário com os dois PDFs.');
+    let form;
+    try {
+      form = await new Response(await body(req, 55 * 1024 * 1024),
+        { headers: { 'content-type': req.headers['content-type'] } }).formData();
+    } catch (error) {
+      if (error.status) throw error;
+      fail(400, 'Não foi possível ler os arquivos enviados.');
+    }
+    const meta = metadata(form);
+    const bookletFile = form.get('booklet');
+    const keyFile = form.get('key');
+    if (!(bookletFile instanceof File) || !(keyFile instanceof File) ||
+        bookletFile.size > 50 * 1024 * 1024 || keyFile.size > 5 * 1024 * 1024) {
+      fail(400, 'Envie o caderno (até 50 MB) e o gabarito (até 5 MB) em PDF.');
+    }
+    const booklet = Buffer.from(await bookletFile.arrayBuffer());
+    const key = Buffer.from(await keyFile.arrayBuffer());
+    if ([booklet, key].some(bytes => bytes.subarray(0, 5).toString() !== '%PDF-')) fail(400, 'Os dois arquivos devem ser PDFs.');
+    const identity = encode([meta.institution, meta.year, meta.edition.toLowerCase(), meta.phase.toLowerCase(), meta.day, meta.version.toLowerCase()]);
+    const bookletHash = hash(booklet);
+    const keyHash = hash(key);
+    if (bookletHash === keyHash) fail(400, 'Envie arquivos diferentes para caderno e gabarito.');
+    const known = db.prepare('SELECT id,identity,booklet_hash,key_hash FROM exams WHERE owner=? AND (identity=? OR booklet_hash=? OR key_hash=?)')
+      .all(owner, identity, bookletHash, keyHash);
+    const same = known.find(row => row.identity === identity && row.booklet_hash === bookletHash && row.key_hash === keyHash);
+    if (same) return publicExam(getExam(same.id, owner));
+    if (known.length) fail(409, 'Já existe uma importação com essa identificação ou com um dos PDFs. Confira a edição e a versão.');
+    const temporary = await mkdtemp(join(tmpdir(), 'prova-import-'));
+    try {
+      const bookletPath = join(temporary, 'caderno.pdf');
+      const keyPath = join(temporary, 'gabarito.pdf');
+      await Promise.all([writeFile(bookletPath, booklet), writeFile(keyPath, key)]);
+      let pages, keyPages;
+      try { [pages, keyPages] = await Promise.all([extractPdf(bookletPath), extractPdf(keyPath)]); }
+      catch { fail(422, 'Não foi possível abrir os PDFs. Confira se estão íntegros e sem senha.'); }
+      if (pages.length > 200) fail(422, 'O caderno excede 200 páginas. Envie apenas a versão escolhida.');
+      checkPrintedVersion(meta, pages, keyPages);
+      const suggestion = suggestQuestions(meta, pages, keyPages);
+      const id = randomUUID();
+      db.prepare(`INSERT INTO exams VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(owner, identity) DO NOTHING`).run(id, owner, identity, encode(meta), booklet, key,
+          bookletHash, keyHash, pages.length, suggestion.essayPage || null, encode(suggestion.rows));
+      const saved = db.prepare('SELECT id,booklet_hash,key_hash FROM exams WHERE owner=? AND identity=?').get(owner, identity);
+      if (saved.booklet_hash !== bookletHash || saved.key_hash !== keyHash) fail(409, 'Outra importação usou essa identificação.');
+      return publicExam(getExam(saved.id, owner));
+    } finally {
+      await rm(temporary, { recursive: true, force: true });
+    }
+  }
+
+  async function routes(req, res, owner, path) {
+    const send = value => { res.setHeader('Content-Type', 'application/json; charset=utf-8'); res.end(encode(value)); };
+    const method = req.method;
+    if (method === 'GET' && path === '/api/catalog') {
+      const exams = db.prepare('SELECT id,meta,status,page_count,essay_page FROM exams WHERE owner=? ORDER BY rowid DESC').all(owner)
+        .map(exam => publicExam({ ...exam, meta: decode(exam.meta), booklet: true }));
+      const attempts = db.prepare('SELECT id,exam_id FROM attempts WHERE owner=? ORDER BY started DESC').all(owner)
+        .map(({ id, exam_id }) => {
+          const attempt = getAttempt(id, owner);
+          const exam = getExam(exam_id, owner);
+          const result = attempt.finished === null ? null : report(questions(exam, attempt), decode(attempt.answers));
+          return { id, exam: publicExam(exam), started: attempt.started, finished: attempt.finished,
+            answered: Object.keys(decode(attempt.answers)).length,
+            result: result && { overall: result.overall, areas: result.areas } };
+        });
+      return send({ exams, attempts, institutions });
+    }
+    if (method === 'POST' && path === '/api/import') return send(await importExam(req, owner));
+    const examMatch = path.match(/^\/api\/exams\/([\w-]+)\/(review|start|booklet|key|page\/\d+)$/);
+    if (examMatch) {
+      const exam = getExam(examMatch[1], owner);
+      const action = examMatch[2];
+      if (method === 'GET' && action === 'review' && exam.status === 'draft') {
+        return send({ exam: publicExam(exam), rows: decode(exam.questions) });
+      }
+      if (method === 'POST' && action === 'review' && exam.status === 'draft') {
+        let review;
+        try { review = validateReview({ ...exam, pageCount: exam.page_count }, await json(req)); }
+        catch (error) { if (error.status) throw error; fail(400, error.message); }
+        const temporary = await mkdtemp(join(tmpdir(), 'prova-review-'));
+        try {
+          const file = join(temporary, 'caderno.pdf');
+          await writeFile(file, exam.booklet);
+          const layout = await extractLayout(file).catch(() => []);
+          const byPage = Map.groupBy(review.rows, row => row.page);
+          const regions = Object.assign({}, ...Array.from(byPage, ([page, rows]) =>
+            questionLayout(layout[page - 1], rows, exam.meta.alternatives)));
+          review.rows = review.rows.map(row => ({ ...row, ...regions[row.id] }));
+        } finally { await rm(temporary, { recursive: true, force: true }); }
+        db.prepare(`UPDATE exams SET status='published', questions=?, essay_page=? WHERE id=? AND status='draft'`)
+          .run(encode(review.rows), review.essayPage, exam.id);
+        return send(publicExam(getExam(exam.id, owner)));
+      }
+      if (method === 'GET' && (action === 'booklet' || (action === 'key' && exam.status === 'draft'))) {
+        res.setHeader('Content-Type', 'application/pdf');
+        return res.end(Buffer.from(action === 'booklet' ? exam.booklet : exam.answer_key));
+      }
+      if (method === 'GET' && action.startsWith('page/')) {
+        const page = Number(action.slice(5));
+        if (page < 1 || page > exam.page_count) fail(404, 'Página indisponível.');
+        const cache = join(directory, exam.id + '-' + page + '.png');
+        let bytes;
+        try { bytes = await readFile(cache); }
+        catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+          const temporary = await mkdtemp(join(directory, '.prova-page-'));
+          try {
+            const input = join(temporary, 'caderno.pdf');
+            const output = join(temporary, 'page');
+            await writeFile(input, exam.booklet);
+            await run('pdftoppm', ['-f', String(page), '-l', String(page), '-scale-to', '1800',
+              '-singlefile', '-png', input, output], { timeout: 15000 });
+            bytes = await readFile(output + '.png');
+            await rename(output + '.png', cache);
+          } finally { await rm(temporary, { recursive: true, force: true }); }
+        }
+        res.setHeader('Content-Type', 'image/png');
+        return res.end(bytes);
+      }
+      if (method === 'POST' && action === 'start' && exam.status === 'published') {
+        const { language } = await json(req);
+        const needsLanguage = exam.meta.institution === 'Inep' && exam.meta.day === 1;
+        if (needsLanguage && !['en', 'es'].includes(language)) fail(400, 'Escolha inglês ou espanhol.');
+        const id = randomUUID();
+        const started = clock();
+        db.prepare('INSERT INTO attempts(id,owner,exam_id,language,started,deadline) VALUES(?,?,?,?,?,?)')
+          .run(id, owner, exam.id, needsLanguage ? language : '', started, started + exam.meta.duration * 60_000);
+        return send(attemptView(getAttempt(id, owner), exam));
+      }
+    }
+    const attemptMatch = path.match(/^\/api\/attempts\/([\w-]+)(\/finish)?$/);
+    if (attemptMatch) {
+      const id = attemptMatch[1];
+      let input;
+      if (method === 'PATCH' || method === 'POST') {
+        input = await json(req);
+        if (!input || typeof input !== 'object') fail(400, 'Dados da tentativa inválidos.');
+      }
+      let attempt = getAttempt(id, owner);
+      const exam = getExam(attempt.exam_id, owner);
+      if (method === 'GET' && !attemptMatch[2]) return send(attemptView(attempt, exam));
+      if ((method === 'PATCH' && !attemptMatch[2]) || (method === 'POST' && attemptMatch[2])) {
+        if (attempt.finished !== null) return send(attemptView(attempt, exam));
+        if (input.revision !== attempt.revision) fail(409, 'A tentativa foi atualizada em outra aba. Recarregue para continuar.');
+        const ids = new Set(questions(exam, attempt).map(q => q.id));
+        if (!input.answers || Array.isArray(input.answers) || typeof input.answers !== 'object' ||
+            !Object.entries(input.answers).every(([key, value]) => ids.has(key) && typeof value === 'string' && value.length === 1 && (exam.meta.alternatives || 'ABCDE').includes(value)) ||
+            !Array.isArray(input.marked) || !input.marked.every(key => ids.has(key)) ||
+            typeof input.essay !== 'string' || input.essay.length > 30000 ||
+            !(ids.has(input.current) || input.current === '' || (exam.meta.essay && input.current === 'essay'))) {
+          fail(400, 'Dados da tentativa inválidos.');
+        }
+        db.prepare('UPDATE attempts SET answers=?,marked=?,essay=?,current=?,revision=revision+1,finished=? WHERE id=?')
+          .run(encode(input.answers), encode([...new Set(input.marked)]), exam.meta.essay ? input.essay : '',
+            input.current, method === 'POST' ? clock() : null, id);
+        attempt = getAttempt(id, owner);
+        return send(attemptView(attempt, exam));
+      }
+    }
+    if (method === 'GET' && ['/', '/index.html'].includes(path)) {
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      return res.end(await readFile(indexFile));
+    }
+    if (method === 'GET' && ['/app.js', '/style.css', '/clock.js'].includes(path)) {
+      const type = path.endsWith('.js') ? 'text/javascript' : 'text/css';
+      res.setHeader('Content-Type', type + '; charset=utf-8');
+      return res.end(await readFile(join(publicDir, path.slice(1))));
+    }
+    fail(404, 'Página indisponível.');
+  }
+
+  const server = createServer(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'same-origin');
+    res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+    let owner = req.headers.cookie?.match(/(?:^|;\s*)prova=([\da-f-]{36})(?:;|$)/)?.[1];
+    if (!owner) {
+      owner = randomUUID();
+      const secure = req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https';
+      res.setHeader('Set-Cookie', 'prova=' + owner + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000' + (secure ? '; Secure' : ''));
+    }
+    try {
+      if (!['GET', 'HEAD'].includes(req.method) && req.headers['sec-fetch-site'] === 'cross-site') fail(403, 'Origem inválida.');
+      await routes(req, res, owner, new URL(req.url, 'http://localhost').pathname);
+    } catch (error) {
+      if (!error.status) console.error(error);
+      res.statusCode = error.status || 500;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(encode({ error: error.status ? error.message : 'Ocorreu um erro ao processar a solicitação.' }));
+    }
+  });
+  server.on('close', () => db.close());
+  return server;
+}

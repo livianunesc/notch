@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#103e32">
+  <title>Prova em Ponto — Simulados com provas anteriores</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Ir para o conteúdo</a>
+  <header class="topbar"><div class="shell header-inner">
+    <a class="brand" href="#inicio" aria-label="Prova em Ponto, início">
+      <span class="brand-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="13" r="7.5"/><path d="M10 2h4m-2 0v3m5.5 1.5 1.5-1.5M12 9v4l2.5 1.5"/></svg></span>
+      <span>Prova em Ponto</span>
+    </a>
+    <nav aria-label="Menu principal" id="navigation"></nav>
+    <a href="#importar" class="button primary header-action"><span data-icon="upload"></span> Importar prova</a>
+  </div></header>
+  <main class="shell" id="main" tabindex="-1"></main>
+  <footer class="shell footer"><span>Prova em Ponto</span><span>Simulados com provas anteriores</span></footer>
+  <div id="notice" class="notice" role="status" aria-live="polite"></div>
+  <dialog id="confirm"><form method="dialog"><h2>Entregar simulado?</h2><p id="confirm-text"></p><div class="actions"><button value="cancel" class="button secondary">Continuar prova</button><button value="finish" class="button primary">Entregar agora</button></div></form></dialog>
+</body>
+</html>
