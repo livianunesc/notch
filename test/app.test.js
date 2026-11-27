@@ -24,7 +24,7 @@ test('importação de PDF, versão, isolamento, persistência, entrega e prazo',
   let now = started;
   let app, base;
   async function startServer() {
-    app = await createApp({ directory, clock: () => now });
+    app = await createApp({ directory, clock: () => now, catalogDirectory: null });
     await new Promise(resolve => app.listen(0, '127.0.0.1', resolve));
     base = 'http://127.0.0.1:' + app.address().port;
   }
@@ -125,4 +125,65 @@ test('80 de 90, totais por área e dificuldade, e anulação fora do denominador
   assert.deepEqual(result.difficulty['Sem classificação'], result.overall);
   objective[0].key = 'X';
   assert.deepEqual(report(objective, answers).overall, { total: 89, correct: 79, wrong: 10, blank: 0, invalid: 1 });
+});
+
+test('catálogo oficial compartilhado permite simular imediatamente e protege as tentativas', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'prova-oficial-'));
+  let app;
+  try {
+    app = await createApp({ directory });
+    await new Promise(resolve => app.listen(0, '127.0.0.1', resolve));
+    const base = 'http://127.0.0.1:' + app.address().port;
+    const catalogResponse = await fetch(base + '/api/catalog');
+    const cookie = catalogResponse.headers.get('set-cookie').split(';')[0];
+    const catalog = await catalogResponse.json();
+    assert.equal(catalog.attempts.length, 0);
+    for (const year of [2022, 2023, 2024]) {
+      const days = catalog.exams.filter(exam => exam.meta.year === year).map(exam => exam.meta.day).sort();
+      assert.deepEqual(days, [1, 2]);
+    }
+    assert.ok(catalog.exams.every(exam => exam.official && exam.status === 'published' && exam.documentAvailable));
+    const first = catalog.exams.find(item => item.meta.year === 2024 && item.meta.day === 1);
+    const second = catalog.exams.find(item => item.meta.year === 2024 && item.meta.day === 2);
+    const start = (exam, language) => fetch(base + '/api/exams/' + exam.id + '/start', {
+      method: 'POST',
+      headers: { cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ language })
+    });
+
+    assert.equal((await start(first, '')).status, 400);
+    const firstAttempt = await (await start(first, 'es')).json();
+    assert.equal(firstAttempt.questions.length, 90);
+    assert.equal(firstAttempt.questions[0].id, '1-es');
+    assert.ok(firstAttempt.exam.essayPage > 0);
+    assert.ok(firstAttempt.questions.every(question => !Object.hasOwn(question, 'key')));
+    const page = await fetch(base + '/api/exams/' + first.id + '/page/' + firstAttempt.questions[0].page);
+    assert.equal(page.status, 200);
+    assert.equal(page.headers.get('content-type'), 'image/webp');
+    const booklet = await fetch(base + '/api/exams/' + first.id + '/booklet');
+    assert.equal(booklet.headers.get('content-type'), 'application/pdf');
+    assert.equal(Buffer.from(await booklet.arrayBuffer()).toString('ascii', 0, 5), '%PDF-');
+    assert.equal((await fetch(base + '/api/exams/' + first.id + '/key')).status, 404);
+    assert.equal((await fetch(base + '/api/attempts/' + firstAttempt.id)).status, 404);
+
+    const otherCatalog = await (await fetch(base + '/api/catalog')).json();
+    assert.deepEqual(otherCatalog.exams.map(exam => exam.id), catalog.exams.map(exam => exam.id));
+    assert.equal(otherCatalog.attempts.length, 0);
+
+    const secondAttempt = await (await start(second, '')).json();
+    assert.equal(secondAttempt.questions[0].number, 91);
+    assert.equal(secondAttempt.questions.at(-1).number, 180);
+    const result = await fetch(base + '/api/attempts/' + secondAttempt.id + '/finish', {
+      method: 'POST',
+      headers: { cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ answers: { '91': 'B' }, marked: [], essay: '', current: '91', revision: 0 })
+    });
+    assert.equal(result.status, 200);
+    const delivered = await result.json();
+    assert.deepEqual(delivered.result.overall, { total: 89, correct: 1, wrong: 0, blank: 88, invalid: 1 });
+    assert.equal(delivered.result.review.find(question => question.number === 129).result, 'invalid');
+  } finally {
+    if (app?.listening) await new Promise(resolve => app.close(resolve));
+    await rm(directory, { recursive: true, force: true });
+  }
 });

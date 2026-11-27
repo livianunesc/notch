@@ -11,8 +11,6 @@ const iconPaths = {
   history: '<path d="M3 12a9 9 0 1 1 3 6.7M3 6v6h6m3-5v5l4 2"/>',
   arrow: '<path d="M4 12h15m-6-6 6 6-6 6"/>',
   left: '<path d="M20 12H5m6-6-6 6 6 6"/>',
-  search: '<circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/>',
-  filter: '<path d="M4 7h16M7 12h10m-7 5h4"/>',
   timer: '<circle cx="12" cy="13" r="8"/><path d="M12 8v5l3 2M9 2h6"/>',
   external: '<path d="M13 4h7v7m0-7-9 9m7 0v7H4V6h7"/>',
   file: '<path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6m-6 4h6"/>',
@@ -42,6 +40,9 @@ async function api(path, method = 'GET', data) {
     options.body = JSON.stringify(data);
   }
   const response = await fetch(path, options);
+  if (!response.headers.get('content-type')?.includes('application/json')) {
+    throw new Error('A aplicação precisa estar aberta pelo servidor. Inicie com npm start e abra o endereço indicado no terminal.');
+  }
   const value = await response.json();
   if (!response.ok) throw new Error(value.error || 'A solicitação falhou.');
   return value;
@@ -55,85 +56,98 @@ function toast(message, persistent = false) {
 }
 
 function navigation(page) {
-  nav.innerHTML = [['inicio', 'home', 'Início'], ['catalogo', 'book', 'Catálogo'], ['historico', 'history', 'Histórico']]
+  nav.innerHTML = [['inicio', 'home', 'Início'], ['catalogo', 'book', 'Simulados'], ['historico', 'history', 'Histórico']]
     .map(([id, symbol, label]) => `<a href="#${id}" ${page === id ? 'aria-current="page"' : ''}>${icon(symbol)} ${label}</a>`).join('');
 }
 
 function hero() {
-  return `<section class="hero">
-    <div class="hero-copy"><p class="eyebrow"><span></span> AMBIENTE DE SIMULADO</p>
-      <h1>Seu próximo simulado<br>começa <em>no ponto.</em></h1>
-      <p>Resolva provas anteriores no tempo oficial e receba seu diagnóstico assim que entregar.</p>
-      <div class="actions">${link('#catalogo', 'Explorar provas ' + icon('arrow'), 'button light')}
-      ${link('#historico', icon('history') + ' Ver histórico', 'button hero-secondary')}</div>
+  return `<section class="hero" aria-labelledby="hero-heading">
+    <div class="hero-copy">
+      <p class="hero-kicker"><span class="signal"></span> PROVAS OFICIAIS DO ENEM</p>
+      <h1 id="hero-heading">Treine com provas<br class="hero-break"> <em>reais do ENEM.</em></h1>
+      <p class="hero-description">Escolha o ano e resolva as questões da prova original. Veja seus acertos assim que entregar.</p>
+      <button class="button light hero-action" id="choose-year" type="button">Escolher ano ${icon('arrow')}</button>
     </div>
     <div class="hero-art" aria-hidden="true">
-      <div class="art-grid"></div>
-      <div class="art-orbit"></div><div class="art-paper-back"></div>
-      <div class="art-paper">
-        <div class="art-paper-top"><div class="art-paper-icon">${icon('timer')}</div><div><b>Tempo de prova</b><small>Quadro da sala</small></div></div>
-        <strong>05:30<span>:00</span></strong>
-        <div class="art-marks"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-        <div class="art-paper-bottom"><span>INÍCIO</span><span>ENTREGA</span></div>
+      <div class="hero-photo"></div>
+      <div class="time-chip">
+        <span class="time-chip-icon">${icon('timer')}</span><div><strong>Tempo oficial</strong><small>Cronômetro na tela</small></div>
       </div>
-      <div class="art-check">${icon('check')}</div>
     </div>
   </section>`;
 }
 
 function activeCard() {
-  const current = catalog.attempts.find(item => item.finished === null);
-  if (!current) return '';
-  return `<section class="resume panel"><span class="tile-icon">${icon('timer')}</span>
+  const attempts = catalog.attempts.filter(item => item.finished === null);
+  if (!attempts.length) return '';
+  return `<section class="resume-list" aria-label="Simulados em andamento">${attempts.map(current => `<article class="resume panel">
+    <span class="tile-icon">${icon('timer')}</span>
     <div><b>Simulado em andamento</b><p>${escape(examTitle(current.exam.meta))} · ${current.answered} de ${current.exam.meta.count} respondidas</p></div>
-    ${link('#prova/' + current.id, 'Continuar tentativa ' + icon('arrow'), 'button primary')}</section>`;
+    ${link('#prova/' + current.id, 'Continuar simulado ' + icon('arrow'), 'button primary')}</article>`).join('')}</section>`;
 }
 
-function examCard(exam) {
+const dayLabel = day => day === 1 ? 'Primeiro dia' : 'Segundo dia';
+const areasFor = meta => meta.institution !== 'Inep' ? 'Conhecimentos gerais' : meta.day === 1
+  ? 'Linguagens, Ciências Humanas e Redação' : 'Matemática e Ciências da Natureza';
+
+function examCard(exam, personal = false) {
   const { meta } = exam;
   const draft = exam.status === 'draft';
-  return `<article class="exam-card"><div class="card-top"><span class="tile-icon">${icon('file')}</span><span class="pill ${draft ? 'amber' : 'green'}">${draft ? 'Revisão pendente' : 'Disponível'}</span></div>
-    <h3>${escape(examTitle(meta))}</h3><p>${escape(meta.edition)} · ${escape(meta.phase)} · ${escape(meta.version)}</p>
-    <div class="card-meta"><span>${icon('timer')} ${durationText(meta.duration)}</span><span>${icon('book')} ${meta.count} questões</span></div>
-    ${link('#' + (draft ? 'conferir/' : 'preparar/') + exam.id, (draft ? 'Conferir importação' : 'Ver prova') + ' ' + icon('arrow'), 'card-link')}</article>`;
+  const current = catalog.attempts.find(attempt => attempt.exam.id === exam.id && attempt.finished === null);
+  const href = current ? '#prova/' + current.id : '#' + (draft ? 'conferir/' : 'preparar/') + exam.id;
+  const title = personal ? examTitle(meta) : dayLabel(meta.day);
+  const action = current ? 'Continuar simulado' : draft ? 'Conferir importação' : 'Fazer simulado';
+  return `<article class="exam-card day-${meta.day}">
+    <div class="card-top"><span class="tile-icon">${icon(meta.day === 1 ? 'book' : 'file')}</span>
+    ${draft || current ? `<span class="pill ${draft ? 'amber' : 'green'}">${draft ? 'Revisão pendente' : 'Em andamento'}</span>` : ''}</div>
+    <h3>${escape(title)}</h3><p>${escape(personal ? meta.edition + ' · ' + meta.version : areasFor(meta))}</p>
+    <div class="card-meta"><span>${icon('timer')} ${durationText(meta.duration)}</span><span>${icon('file')} ${meta.count} questões</span></div>
+    <a class="button secondary start-exam" href="${escape(href)}" aria-label="${escape(action + ' · ' + (personal ? title : 'ENEM ' + meta.year + ' · ' + title))}">${action} ${icon('arrow')}</a>
+  </article>`;
 }
 
-function archiveCards() {
-  const names = { Inep: 'ENEM', FUVEST: 'FUVEST', Comvest: 'Unicamp', Vunesp: 'Unesp' };
-  const descriptions = { Inep: 'Instituto Nacional de Estudos e Pesquisas Educacionais', FUVEST: 'Fundação Universitária para o Vestibular', Comvest: 'Comissão Permanente para os Vestibulares', Vunesp: 'Fundação para o Vestibular da Unesp' };
-  return `<section class="archives"><div class="section-head"><div><h2>Acervos oficiais</h2><p>Encontre os cadernos e gabaritos publicados pelas bancas.</p></div></div>
-    <div class="archive-grid">${Object.entries(catalog.institutions).map(([id, item], index) => `<article class="archive-card">
-      <div class="card-top"><span class="tile-icon tint-${index}">${icon('book')}</span><span class="pill neutral">Fonte oficial</span></div>
-      <h3>${names[id]}</h3><p>${descriptions[id]}</p>${outbound(item.archive, 'Consultar acervo')}</article>`).join('')}</div></section>`;
-}
-
+let selectedYear;
 function catalogView(home) {
-  main.innerHTML = (home ? hero() + activeCard() : '') + `<section id="catalog-list" class="catalog">
-    <div class="section-head"><div><h${home ? 2 : 1}>Catálogo de provas</h${home ? 2 : 1}><p>Escolha uma edição e pratique nas condições da aplicação original.</p></div>
-    ${link('#importar', icon('upload') + ' Importar PDF', 'button secondary')}</div>
-    <div class="search-row"><label class="search">${icon('search')}<input id="search" type="search" placeholder="Buscar por prova, ano ou caderno..." aria-label="Buscar provas"></label>
-    <button type="button" id="toggle-filters" class="button secondary" aria-expanded="false" aria-controls="filters">${icon('filter')} Filtros</button></div>
-    <div class="filters" id="filters" hidden>${[['institution','Instituição'],['exam','Vestibular'],['year','Ano'],['edition','Edição'],['phase','Fase'],['day','Dia']].map(([id, label]) =>
-      `<label>${label}<select data-filter="${id}"><option value="">Todos</option>${[...new Set(catalog.exams.map(exam => exam.meta[id]))].sort().map(value => `<option>${escape(value)}</option>`).join('')}</select></label>`).join('')}</div>
-    <div class="catalog-items grid" id="catalog-items"></div>
-  </section>` + archiveCards();
-  const search = document.querySelector('#search');
-  const filters = document.querySelector('#filters');
-  const toggle = document.querySelector('#toggle-filters');
+  const official = catalog.exams.filter(exam => exam.official && exam.status === 'published' && exam.meta.institution === 'Inep');
+  const years = [...new Set(official.map(exam => exam.meta.year))].sort((a, b) => b - a);
+  selectedYear = years.includes(selectedYear) ? selectedYear : years[0];
+  const heading = home ? 'h2' : 'h1';
+  main.innerHTML = (home ? hero() : '') + activeCard() + `<section id="catalog-list" class="catalog" aria-labelledby="catalog-heading">
+    <div class="section-head catalog-head"><div><${heading} id="catalog-heading" tabindex="-1">Escolha o ano da prova</${heading}><p>Selecione a edição do ENEM e o dia que deseja simular.</p></div></div>
+    ${years.length ? `<div class="year-picker" role="group" aria-label="Ano da prova">
+      ${years.map(year => `<button type="button" class="year-button" data-year="${year}" aria-pressed="${year === selectedYear}">${year}</button>`).join('')}
+      </div><div class="exam-list grid" id="catalog-items"></div>` : `<div class="empty"><span class="tile-icon">${icon('book')}</span><div><h3>Nenhuma edição disponível</h3><p>Recarregue a página para tentar consultar o acervo novamente.</p></div></div>`}
+    </section>`;
+  document.querySelector('#choose-year')?.addEventListener('click', () => {
+    const button = main.querySelector('[data-year="' + selectedYear + '"]');
+    (button ?? document.querySelector('#catalog-heading')).focus({ preventScroll: true });
+    document.querySelector('#catalog-list').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
+  });
+  if (!years.length) return;
+  const list = document.querySelector('#catalog-items');
+  const picker = main.querySelector('.year-picker');
   const update = () => {
-    const term = search.value.toLowerCase().trim();
-    const exams = catalog.exams.filter(({ meta }) => Object.values(meta).join(' ').toLowerCase().includes(term) &&
-      [...filters.querySelectorAll('select')].every(select => !select.value || String(meta[select.dataset.filter]) === select.value));
-    document.querySelector('#catalog-items').innerHTML = exams.length ? exams.map(examCard).join('') :
-      `<div class="empty"><span class="tile-icon">${icon(catalog.exams.length ? 'search' : 'book')}</span><div>
-        <h3>${catalog.exams.length ? 'Nenhuma prova encontrada' : 'Nenhuma prova pronta para simular'}</h3>
-        <p>${catalog.exams.length ? 'Tente outro termo ou ajuste os filtros.' : 'Importe um caderno e seu gabarito definitivo para começar.'}</p></div>
-        ${catalog.exams.length ? '' : link('#importar', 'Importar primeira prova ' + icon('arrow'), 'button secondary')}</div>`;
+    for (const button of picker.querySelectorAll('button')) button.setAttribute('aria-pressed', String(Number(button.dataset.year) === selectedYear));
+    const exams = official.filter(exam => exam.meta.year === selectedYear).sort((a, b) => a.meta.day - b.meta.day);
+    list.innerHTML = exams.map(exam => examCard(exam)).join('');
   };
-  toggle.onclick = () => { filters.hidden = !filters.hidden; toggle.setAttribute('aria-expanded', String(!filters.hidden)); };
-  search.oninput = update;
-  filters.onchange = update;
+  picker.addEventListener('click', event => {
+    const button = event.target.closest('[data-year]');
+    if (!button) return;
+    selectedYear = Number(button.dataset.year);
+    update();
+  });
   update();
+}
+
+function personalView() {
+  const personal = catalog.exams.filter(exam => !exam.official);
+  main.innerHTML = `<section class="subpage">${link('#catalogo', icon('left') + ' Voltar às provas do ENEM', 'back')}
+    <div class="section-head"><div><h1>Provas próprias</h1><p>Gerencie as provas que você importou neste navegador.</p></div>
+    ${link('#importar', icon('upload') + ' Importar prova', 'button secondary')}</div>
+    <div class="grid">${personal.map(exam => examCard(exam, true)).join('') ||
+      `<div class="empty"><span class="tile-icon">${icon('file')}</span><div><h3>Nenhuma prova importada</h3><p>As provas oficiais do ENEM já estão disponíveis na página inicial.</p></div></div>`}</div>
+  </section>`;
 }
 
 function historyView() {
@@ -142,11 +156,11 @@ function historyView() {
       <div><div class="eyebrow dark">${date(item.finished)}</div><h3>${escape(examTitle(item.exam.meta))}</h3>
       <p>${Object.entries(item.result.areas).map(([area, stat]) => escape(area) + ' ' + percent(stat)).join(' · ')}</p></div>
       <strong>${percent(item.result.overall)}</strong>${link('#prova/' + item.id, 'Ver resultado ' + icon('arrow'))}</article>`).join('') ||
-      `<div class="empty"><span class="tile-icon">${icon('history')}</span><div><h3>Nenhuma tentativa concluída</h3><p>Seus resultados aparecerão aqui depois da entrega.</p></div></div>`}</div></section>`;
+      `<div class="empty"><span class="tile-icon">${icon('history')}</span><div><h3>Nenhuma tentativa concluída</h3><p>Seus resultados aparecerão aqui depois da entrega.</p></div>${link('#catalogo', 'Escolher uma prova ' + icon('arrow'), 'button secondary')}</div>`}</div></section>`;
 }
 
 function importView() {
-  main.innerHTML = `<section class="subpage narrow">${link('#catalogo', icon('left') + ' Voltar ao catálogo', 'back')}
+  main.innerHTML = `<section class="subpage narrow">${link('#minhas-provas', icon('left') + ' Voltar às provas próprias', 'back')}
     <h1>Importar prova oficial</h1><p class="lede">Envie o caderno e o gabarito definitivo da mesma edição, dia e versão. A prova ficará disponível após a conferência.</p>
     <form id="import-form" class="panel form-panel">
       <div class="form-grid">
@@ -206,7 +220,7 @@ async function importReview(id, version) {
   const { exam, rows } = await api('/api/exams/' + id + '/review');
   if (version !== routeVersion) return;
   const gaps = rows.filter(row => !row.page || !row.key).length;
-  main.innerHTML = `<section class="subpage narrow">${link('#catalogo', icon('left') + ' Voltar ao catálogo', 'back')}
+  main.innerHTML = `<section class="subpage narrow">${link('#minhas-provas', icon('left') + ' Voltar às provas próprias', 'back')}
     <h1>Conferir ${escape(examTitle(exam.meta))}</h1>
     <p class="lede">${escape(exam.meta.version)} · ${exam.pageCount} páginas · ${gaps} linhas com extração incompleta</p>
     <form class="panel form-panel" id="review-form">
@@ -232,22 +246,32 @@ async function importReview(id, version) {
 
 function prepare(id) {
   const exam = catalog.exams.find(item => item.id === id && item.status === 'published');
-  if (!exam) throw new Error('Prova indisponível.');
+  if (!exam) throw new Error('Esta prova não está disponível. Selecione outra edição.');
   const { meta } = exam;
-  const areas = meta.institution !== 'Inep' ? 'Conhecimentos gerais' : meta.day === 1 ? 'Linguagens e Ciências Humanas' : 'Ciências da Natureza e Matemática';
-  main.innerHTML = `<section class="subpage narrow">${link('#catalogo', icon('left') + ' Voltar ao catálogo', 'back')}
-    <span class="pill green">Disponível</span><h1>${escape(examTitle(meta))}</h1><p class="lede">${escape(meta.edition)} · ${escape(meta.phase)} · ${escape(meta.version)}</p>
-    <form id="start-form" class="panel form-panel"><div class="summary-grid"><div>${icon('timer')}<strong>${durationText(meta.duration)}</strong><small>Duração oficial</small></div>
-      <div>${icon('book')}<strong>${meta.count} questões</strong><small>${escape(areas)}</small></div>
-      <div>${icon('file')}<strong>${meta.essay ? 'Com redação' : 'Sem redação'}</strong><small>Mesmo tempo de prova</small></div></div>
-      <p>A contagem começa ao iniciar. As respostas são salvas automaticamente e a tentativa é entregue quando o prazo termina.</p>
-      ${meta.institution === 'Inep' && meta.day === 1 ? `<fieldset><legend>Língua estrangeira</legend><label class="check-field"><input type="radio" name="language" value="en" required> Inglês</label><label class="check-field"><input type="radio" name="language" value="es" required> Espanhol</label></fieldset>` : ''}
-      <p class="form-error" role="alert"></p><button class="button primary">Iniciar simulado ${icon('arrow')}</button>
-    </form>
-    <div class="sources">${outbound(meta.bookletSource, 'Caderno oficial')} <span>Fonte registrada em ${escape(meta.consulted.split('-').reverse().join('/'))}</span></div>
-  </section>`;
+  const current = catalog.attempts.find(attempt => attempt.exam.id === exam.id && attempt.finished === null);
+  const back = link(exam.official ? '#catalogo' : '#minhas-provas', icon('left') + ' Escolher outra prova', 'back');
+  const needsLanguage = meta.institution === 'Inep' && meta.day === 1;
+  main.innerHTML = `<section class="subpage narrow prepare-page">${back}
+    <header class="prepare-header"><span class="pill green">${exam.official ? 'Prova oficial' : 'Disponível'}</span>
+    <h1>${escape(meta.exam + ' ' + meta.year)}</h1><p>${escape(dayLabel(meta.day) + ' · ' + areasFor(meta))}</p></header>
+    ${current ? `<div class="panel form-panel"><p>Você já começou esta prova.</p>
+      ${link('#prova/' + current.id, 'Continuar simulado ' + icon('arrow'), 'button primary')}</div>` : `<form id="start-form" class="panel form-panel">
+    <div class="summary-grid">
+      <div>${icon('timer')}<strong>${durationText(meta.duration)}</strong><small>Duração oficial</small></div>
+      <div>${icon('book')}<strong>${meta.count} questões</strong><small>Múltipla escolha</small></div>
+      <div>${icon('file')}<strong>${meta.essay ? 'Com redação' : 'Sem redação'}</strong><small>${meta.essay ? 'Incluída na duração' : 'Somente questões'}</small></div></div>
+    ${needsLanguage ? `<fieldset class="language-picker"><legend>Língua estrangeira</legend><div class="language-options">
+      <label class="option"><input type="radio" name="language" value="en" required> Inglês</label>
+      <label class="option"><input type="radio" name="language" value="es" required> Espanhol</label></div></fieldset>` : ''}
+    <p class="start-note">${icon('info')} O cronômetro começa ao iniciar. Suas respostas são salvas automaticamente neste navegador.</p>
+    <p class="form-error" role="alert"></p><button class="button primary">Iniciar simulado ${icon('arrow')}</button>
+    </form>`}
+    <div class="sources">
+      ${outbound('/api/exams/' + exam.id + '/booklet', 'Caderno oficial (PDF)')}
+      ${meta.consulted ? `<span>Fonte registrada em ${escape(meta.consulted.split('-').reverse().join('/'))}</span>` : ''}
+      </div></section>`;
   const form = document.querySelector('#start-form');
-  submit(form, async () => {
+  if (form) submit(form, async () => {
     const attempt = await api('/api/exams/' + id + '/start', 'POST', { language: new FormData(form).get('language') });
     location.hash = '#prova/' + attempt.id;
   });
@@ -259,10 +283,14 @@ function showAttempt(value) {
   lastMark = 0;
   dirty = false;
   endPending = false;
-  if (value.finished !== null) return resultView(value);
+  if (value.finished !== null) {
+    resultView(value);
+    window.scrollTo(0, 0);
+    return;
+  }
   const { meta } = value.exam;
   main.innerHTML = `<section class="attempt">
-    <div class="section-head attempt-head"><div><p class="eyebrow dark">SIMULADO EM ANDAMENTO</p><h1>${escape(examTitle(meta))}</h1><p>${escape(meta.version)}</p></div>
+    <div class="section-head attempt-head"><div><p class="eyebrow dark">SIMULADO EM ANDAMENTO</p><h1>${escape(examTitle(meta))}</h1><p>${escape(dayLabel(meta.day) + ' · ' + meta.version)}</p></div>
       <button class="button primary" id="finish">Entregar simulado ${icon('arrow')}</button></div>
     <section class="time-panel panel" aria-label="Quadro de tempo">
       <div class="time-readout"><span class="tile-icon">${icon('timer')}</span><div><small>Tempo restante</small><strong id="remaining" role="timer"></strong></div></div>
@@ -335,6 +363,13 @@ function renderMap() {
   document.querySelector('#progress-bar').value = count;
 }
 
+function questionMaterial(exam, row) {
+  return (row.support ? pageImage(exam, row.support, 'Texto de apoio') : '') +
+    pageImage(exam, row.page, 'Questão ' + questionLabel(row), row) +
+    (row.continuation ?? []).map((segment, index) =>
+      pageImage(exam, segment.page, 'Continuação da questão ' + row.number + (index ? ' · parte ' + (index + 2) : ''), segment)).join('');
+}
+
 function pageImage(exam, page, label, row) {
   const crop = row?.crop;
   const image = `<img src="/api/exams/${exam.id}/page/${page}" alt="${escape(label)}. Consulte também o PDF original." decoding="async">`;
@@ -361,10 +396,10 @@ function renderQuestion(focus = false) {
     const marked = active.marked.includes(row.id);
     panel.innerHTML = `<div class="section-head question-head"><div><p class="eyebrow dark">${escape(row.area)}</p>
       <h2 tabindex="-1">Questão ${questionLabel(row)}</h2></div><button id="flag" class="button secondary" type="button" aria-pressed="${marked}">${icon('flag')} <span>${marked ? 'Marcada para revisão' : 'Marcar para revisão'}</span></button></div>
-      ${row.support ? pageImage(active.exam, row.support, 'Texto de apoio') : ''}${pageImage(active.exam, row.page, 'Questão ' + questionLabel(row), row)}
+      ${questionMaterial(active.exam, row)}
       <fieldset class="answers"><legend>Selecione sua resposta</legend>${[...(active.exam.meta.alternatives || 'ABCDE')].map(letter => `<label class="option">
         <input type="radio" name="answer" value="${letter}" ${active.answers[row.id] === letter ? 'checked' : ''}>
-        <span class="letter">${letter}</span><span>${escape(row.options?.[letter] || 'Alternativa ' + letter)}</span></label>`).join('')}</fieldset>
+        <span class="letter" aria-hidden="true">${letter}</span><span>${escape(row.options?.[letter] || 'Alternativa ' + letter)}</span></label>`).join('')}</fieldset>
       <button type="button" class="plain" id="clear" ${active.answers[row.id] ? '' : 'disabled'}>Limpar resposta</button>
       <div class="question-actions"><button class="button secondary" id="previous" ${index ? '' : 'disabled'}>${icon('left')} Anterior</button>
       <button class="button primary" id="next" ${index === active.questions.length - 1 ? 'disabled' : ''}>Próxima ${icon('arrow')}</button></div>`;
@@ -502,7 +537,7 @@ function resultView(attempt) {
       ${[['area','Área',Object.keys(result.areas)],['difficulty','Dificuldade',Object.keys(result.difficulty)],['result','Resultado',Object.keys(statusLabels)]].map(([name,label,options]) => `<label>${label}
         <select data-review-filter="${name}"><option value="">Todos</option>${options.map(option => `<option value="${escape(option)}">${escape(name === 'result' ? statusLabels[option] : option)}</option>`).join('')}</select></label>`).join('')}</div>
       <div id="review-items"></div></section>
-    <div class="sources">${outbound(exam.meta.bookletSource, 'Caderno oficial')}${outbound(exam.meta.keySource, 'Gabarito definitivo oficial')}</div>
+    <div class="sources">${exam.meta.bookletSource ? outbound(exam.meta.bookletSource, 'Caderno oficial') : ''}${exam.meta.keySource ? outbound(exam.meta.keySource, 'Gabarito definitivo oficial') : ''}</div>
   </section>`;
   const fieldset = document.querySelector('.review-filters');
   const update = () => {
@@ -510,12 +545,12 @@ function resultView(attempt) {
     const list = document.querySelector('#review-items');
     list.innerHTML = rows.map(row => `<details class="review-item" data-id="${row.id}"><summary><b>Questão ${questionLabel(row)}</b> <span>${escape(row.area)}</span><span class="pill ${row.result}">${statusLabels[row.result]}</span></summary>
       <div class="review-body"><p>Sua resposta <strong>${row.answer || 'Em branco'}</strong> · Gabarito <strong>${row.key === 'X' ? 'Questão anulada' : row.key}</strong></p>
-      ${outbound(exam.meta.keySource, 'Fonte do gabarito')}<div class="review-pdf"></div></div></details>`).join('') || '<p>Nenhuma questão corresponde a esses filtros.</p>';
+      ${exam.meta.keySource ? outbound(exam.meta.keySource, 'Fonte do gabarito') : ''}<div class="review-pdf"></div></div></details>`).join('') || '<p>Nenhuma questão corresponde a esses filtros.</p>';
     list.querySelectorAll('details').forEach(details => details.addEventListener('toggle', () => {
       const target = details.querySelector('.review-pdf');
       if (!details.open || target.childElementCount) return;
       const row = rows.find(item => item.id === details.dataset.id);
-      target.innerHTML = (row.support ? pageImage(exam, row.support, 'Texto de apoio') : '') + pageImage(exam, row.page, 'Questão ' + questionLabel(row), row);
+      target.innerHTML = questionMaterial(exam, row);
     }));
   };
   fieldset.onchange = update;
@@ -542,6 +577,7 @@ async function render() {
       catalog = value;
       if (page === 'importar') importView();
       else if (page === 'historico') historyView();
+      else if (page === 'minhas-provas') personalView();
       else if (page === 'conferir') await importReview(id, version);
       else if (page === 'preparar') prepare(id);
       else catalogView(page !== 'catalogo');

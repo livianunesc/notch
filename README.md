@@ -1,36 +1,39 @@
 # Prova em Ponto
 
-Simulados de provas anteriores, com relógio baseado no prazo do servidor, salvamento automático e correção objetiva.
+Simulados do ENEM com cadernos oficiais, tempo de prova e correção objetiva pelo gabarito do Inep.
 
-## Rodar
+## Executar
 
-Use Node.js 24 e Poppler, com os comandos `pdftotext` e `pdftoppm` no PATH. No Debian ou Ubuntu, ambos estão no pacote `poppler-utils`.
+Abra a pasta do projeto no VS Code. No terminal dessa pasta, com Node.js 24 ou superior, execute:
 
 ```sh
 npm start
+```
+
+O comando inicia o servidor pelo `index.js`. Abra `http://localhost:3000/index.html` no navegador e mantenha o terminal aberto. Na tela inicial, selecione o ano e o dia da prova. No primeiro dia, escolha inglês ou espanhol para iniciar.
+
+Os cadernos, gabaritos e imagens das questões acompanham o repositório. Ao iniciar, o servidor cadastra as provas automaticamente no SQLite. As provas prontas funcionam sem download adicional ou instalação de dependências npm.
+
+O servidor usa a porta 3000 por padrão e mantém os dados em `data/`. Use `PORT` para alterar a porta ou `PROVA_DATA_DIR` para escolher outro diretório de dados. Para retomar uma tentativa, use o mesmo endereço e navegador.
+
+## Provas disponíveis
+
+| Edição | Primeiro dia | Segundo dia |
+| --- | --- | --- |
+| 2024 | Caderno 1 azul · 5h30 | Caderno 7 azul · 5h |
+| 2023 | Caderno 1 azul · 5h30 | Caderno 7 azul · 5h |
+| 2022 | Caderno 1 azul · 5h30 | Caderno 7 azul · 5h |
+
+Cada dia tem 90 questões. O primeiro também inclui a proposta de redação e um editor de texto. O resultado mostra acertos objetivos e questões anuladas. O cálculo da nota oficial pela TRI e a correção da redação ficam fora desse resultado.
+
+Os cadernos são da aplicação regular. Os links do Inep, a proveniência das cópias locais e a conferência dos gabaritos estão em [catalog/SOURCES.md](catalog/SOURCES.md).
+
+## Provas próprias e testes
+
+O link **Provas próprias**, no rodapé, abre a área de importação de outros cadernos. Para usar essa função ou executar todos os testes, instale o Poppler e deixe `pdftotext` e `pdftoppm` no PATH. No Ubuntu e Debian, use o pacote `poppler-utils`.
+
+```sh
 npm test
 ```
 
-O comando `npm start` executa o arquivo `index.js` da raiz. Você também pode iniciar com `node index.js`. Abra `http://localhost:3000/index.html` no navegador. A rota `/` serve o mesmo arquivo. A porta pode ser alterada com `PORT`. A interface depende do servidor Node.js para acessar o SQLite e processar PDFs. O SQLite e o cache das páginas ficam em `data/` por padrão. Use `PROVA_DATA_DIR` para apontar para outro diretório persistente. Catálogo e histórico são associados ao cookie do navegador. Retome pelo mesmo navegador e pela mesma origem.
-
-## Importar uma prova
-
-1. Baixe o caderno e o gabarito definitivo da mesma edição, fase, dia e versão diretamente da banca.
-2. Em **Importar prova**, informe a identificação e a duração oficial, cole os links de origem e envie os dois PDFs.
-3. Compare a prévia com os PDFs. Confira a sequência e o gabarito de todas as questões, além das páginas e alternativas. Informe a página de apoio e a página da proposta de redação quando necessário. PDFs sem camada de texto ou com diagramação incompatível exigem correção manual do mapeamento.
-4. Confirme a conferência e selecione **Disponibilizar simulado**. Ao enviar a mesma edição com os mesmos arquivos, a aplicação reaproveita a importação existente.
-
-O ENEM usa a divisão de áreas e a numeração da aplicação regular no formato atual. No primeiro dia, apenas uma das duas línguas entra na tentativa. O painel apresenta acertos objetivos, exclui questões anuladas do denominador e disponibiliza o texto da redação entregue. A dificuldade aparece como “Sem classificação” quando não há evidência registrada. Para outras bancas, o painel apresenta acertos brutos em conhecimentos gerais. Pesos institucionais e fases discursivas não são calculados.
-
-O aplicativo usa recortes do caderno quando a diagramação permite detectar os limites de uma questão. A página original fica acessível para conferir textos compartilhados, figuras e alternativas com extração incompleta.
-
-## Edições disponíveis e fontes
-
-Nenhuma edição oficial foi publicada no catálogo inicial. O proxy do ambiente retornou HTTP 403 ao tentar abrir o acervo e baixar o caderno do Inep. A validação automatizada usa PDFs sintéticos criados durante os testes, sem semear provas no catálogo.
-
-- [ENEM — Inep](https://www.gov.br/inep/pt-br/areas-de-atuacao/avaliacao-e-exames-educacionais/enem/provas-e-gabaritos)
-- [FUVEST — acervo de vestibulares](https://www.fuvest.br/acervo-vestibular/)
-- [Unicamp — vestibulares anteriores da Comvest](https://www.comvest.unicamp.br/vestibulares-anteriores/)
-- [Unesp — Vunesp](https://www.vunesp.com.br/)
-
-Os testes de Node.js cobrem importação, incompatibilidade de caderno, reimportação, renderização da página do PDF, idioma, persistência, entrega pelo prazo e agregação dos resultados.
+Os testes cobrem o catálogo compartilhado, os cadernos e o gabarito de 2024, o isolamento das tentativas, a importação particular, as anulações e o cronômetro.

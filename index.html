@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#103e32">
-  <title>Prova em Ponto — Simulados com provas anteriores</title>
+  <meta name="theme-color" content="#211541">
+  <title>Prova em Ponto — Simulados do ENEM com provas oficiais</title>
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/app.js"></script>
 </head>
@@ -16,10 +16,10 @@
       <span>Prova em Ponto</span>
     </a>
     <nav aria-label="Menu principal" id="navigation"></nav>
-    <a href="#importar" class="button primary header-action"><span data-icon="upload"></span> Importar prova</a>
+    <a href="#catalogo" class="button primary header-action">Fazer simulado <span data-icon="arrow"></span></a>
   </div></header>
-  <main class="shell" id="main" tabindex="-1"></main>
-  <footer class="shell footer"><span>Prova em Ponto</span><span>Simulados com provas anteriores</span></footer>
+  <main class="shell" id="main" tabindex="-1"><p class="loading" role="status">Carregando as provas do ENEM…</p></main>
+  <footer class="shell footer"><span>Prova em Ponto</span><a href="#minhas-provas">Provas próprias</a></footer>
   <div id="notice" class="notice" role="status" aria-live="polite"></div>
   <dialog id="confirm"><form method="dialog"><h2>Entregar simulado?</h2><p id="confirm-text"></p><div class="actions"><button value="cancel" class="button secondary">Continuar prova</button><button value="finish" class="button primary">Entregar agora</button></div></form></dialog>
 </body>

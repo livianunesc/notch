@@ -9,15 +9,24 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { institutions, extractPdf, extractLayout, questionLayout, suggestQuestions, validateReview, report } from './exam.js';
 
+import { officialOwner, seedCatalog } from './catalog.js';
+
 const run = promisify(execFile);
 const publicDir = fileURLToPath(new URL('./public/', import.meta.url));
 const indexFile = fileURLToPath(new URL('./index.html', import.meta.url));
+const bundledCatalog = fileURLToPath(new URL('./catalog/', import.meta.url));
+const staticTypes = {
+  '/app.js': 'text/javascript; charset=utf-8',
+  '/clock.js': 'text/javascript; charset=utf-8',
+  '/style.css': 'text/css; charset=utf-8',
+  '/estudante.webp': 'image/webp'
+};
 const encode = JSON.stringify;
 const decode = JSON.parse;
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const publicExam = exam => ({
   id: exam.id, meta: exam.meta, status: exam.status, pageCount: exam.page_count,
-  essayPage: exam.essay_page, documentAvailable: !!exam.booklet
+  essayPage: exam.essay_page, documentAvailable: !!exam.has_booklet, official: exam.owner === officialOwner
 });
 
 function fail(status, message) {
@@ -104,7 +113,7 @@ function checkPrintedVersion(meta, booklet, key) {
   }
 }
 
-export async function createApp({ directory = resolve('data'), clock = Date.now } = {}) {
+export async function createApp({ directory = resolve('data'), clock = Date.now, catalogDirectory = bundledCatalog } = {}) {
   await mkdir(directory, { recursive: true });
   const db = new DatabaseSync(join(directory, 'provas.sqlite'));
   db.exec(`
@@ -123,8 +132,13 @@ export async function createApp({ directory = resolve('data'), clock = Date.now 
     );
     CREATE INDEX IF NOT EXISTS attempts_owner ON attempts(owner, started);
   `);
+  if (catalogDirectory) {
+    try { await seedCatalog(db, catalogDirectory); }
+    catch (error) { db.close(); throw error; }
+  }
   const getExam = (id, owner) => {
-    const exam = db.prepare('SELECT * FROM exams WHERE id=? AND owner=?').get(id, owner);
+    const exam = db.prepare(`SELECT id,owner,meta,status,page_count,essay_page,questions,length(booklet) AS has_booklet
+      FROM exams WHERE id=? AND owner IN (?,?)`).get(id, owner, officialOwner);
     if (!exam) fail(404, 'Prova indisponível.');
     exam.meta = decode(exam.meta);
     return exam;
@@ -207,8 +221,9 @@ export async function createApp({ directory = resolve('data'), clock = Date.now 
     const send = value => { res.setHeader('Content-Type', 'application/json; charset=utf-8'); res.end(encode(value)); };
     const method = req.method;
     if (method === 'GET' && path === '/api/catalog') {
-      const exams = db.prepare('SELECT id,meta,status,page_count,essay_page FROM exams WHERE owner=? ORDER BY rowid DESC').all(owner)
-        .map(exam => publicExam({ ...exam, meta: decode(exam.meta), booklet: true }));
+      const exams = db.prepare(`SELECT id,owner,meta,status,page_count,essay_page,length(booklet) AS has_booklet
+        FROM exams WHERE owner IN (?,?) ORDER BY rowid DESC`).all(owner, officialOwner)
+        .map(exam => publicExam({ ...exam, meta: decode(exam.meta) }));
       const attempts = db.prepare('SELECT id,exam_id FROM attempts WHERE owner=? ORDER BY started DESC').all(owner)
         .map(({ id, exam_id }) => {
           const attempt = getAttempt(id, owner);
@@ -235,7 +250,7 @@ export async function createApp({ directory = resolve('data'), clock = Date.now 
         const temporary = await mkdtemp(join(tmpdir(), 'prova-review-'));
         try {
           const file = join(temporary, 'caderno.pdf');
-          await writeFile(file, exam.booklet);
+          await writeFile(file, db.prepare('SELECT booklet FROM exams WHERE id=?').get(exam.id).booklet);
           const layout = await extractLayout(file).catch(() => []);
           const byPage = Map.groupBy(review.rows, row => row.page);
           const regions = Object.assign({}, ...Array.from(byPage, ([page, rows]) =>
@@ -246,13 +261,27 @@ export async function createApp({ directory = resolve('data'), clock = Date.now 
           .run(encode(review.rows), review.essayPage, exam.id);
         return send(publicExam(getExam(exam.id, owner)));
       }
-      if (method === 'GET' && (action === 'booklet' || (action === 'key' && exam.status === 'draft'))) {
+      if (method === 'GET' && ((action === 'booklet' && exam.has_booklet) || (action === 'key' && exam.status === 'draft'))) {
+        const document = action === 'booklet'
+          ? db.prepare('SELECT booklet AS bytes FROM exams WHERE id=?').get(exam.id)
+          : db.prepare('SELECT answer_key AS bytes FROM exams WHERE id=?').get(exam.id);
         res.setHeader('Content-Type', 'application/pdf');
-        return res.end(Buffer.from(action === 'booklet' ? exam.booklet : exam.answer_key));
+        return res.end(document.bytes);
       }
       if (method === 'GET' && action.startsWith('page/')) {
         const page = Number(action.slice(5));
         if (page < 1 || page > exam.page_count) fail(404, 'Página indisponível.');
+        if (exam.owner === officialOwner && catalogDirectory) {
+          try {
+            const bytes = await readFile(join(catalogDirectory, 'pages', exam.id, page + '.webp'));
+            res.setHeader('Content-Type', 'image/webp');
+            res.setHeader('Cache-Control', 'public, max-age=86400');
+            return res.end(bytes);
+          } catch (error) {
+            if (error.code !== 'ENOENT') throw error;
+          }
+        }
+        if (!exam.has_booklet) fail(404, 'Página indisponível.');
         const cache = join(directory, exam.id + '-' + page + '.png');
         let bytes;
         try { bytes = await readFile(cache); }
@@ -262,7 +291,7 @@ export async function createApp({ directory = resolve('data'), clock = Date.now 
           try {
             const input = join(temporary, 'caderno.pdf');
             const output = join(temporary, 'page');
-            await writeFile(input, exam.booklet);
+            await writeFile(input, db.prepare('SELECT booklet FROM exams WHERE id=?').get(exam.id).booklet);
             await run('pdftoppm', ['-f', String(page), '-l', String(page), '-scale-to', '1800',
               '-singlefile', '-png', input, output], { timeout: 15000 });
             bytes = await readFile(output + '.png');
@@ -316,9 +345,8 @@ export async function createApp({ directory = resolve('data'), clock = Date.now 
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       return res.end(await readFile(indexFile));
     }
-    if (method === 'GET' && ['/app.js', '/style.css', '/clock.js'].includes(path)) {
-      const type = path.endsWith('.js') ? 'text/javascript' : 'text/css';
-      res.setHeader('Content-Type', type + '; charset=utf-8');
+    if (method === 'GET' && Object.hasOwn(staticTypes, path)) {
+      res.setHeader('Content-Type', staticTypes[path]);
       return res.end(await readFile(join(publicDir, path.slice(1))));
     }
     fail(404, 'Página indisponível.');
