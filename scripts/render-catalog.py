@@ -1,4 +1,4 @@
-"""Render the original INEP booklets for use without Poppler at runtime."""
+"""Render verified booklets for use without Poppler at runtime."""
 
 import argparse
 import json
@@ -18,7 +18,8 @@ def render(catalog, records):
             pages.update(
                 part["page"]
                 for row in record["questions"]
-                for part in row.get("continuation", [])
+                for section in ("continuation", "context", "supportSections")
+                for part in row.get(section, [])
             )
             if record.get("essayPage"):
                 pages.add(record["essayPage"])
