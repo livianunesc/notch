@@ -12,7 +12,8 @@ export const institutions = {
 
 export function examPlan(meta) {
   if (meta.institution !== 'Inep') {
-    return [{ start: 1, end: meta.count, area: 'Conhecimentos gerais' }];
+    const start = meta.questionStart ?? 1;
+    return [{ start, end: start + meta.count - 1, area: 'Conhecimentos gerais' }];
   }
   return meta.day === 1
     ? [{ start: 1, end: 45, area: 'Linguagens' }, { start: 46, end: 90, area: 'Ciências Humanas' }]
@@ -91,23 +92,28 @@ export function validateReview(exam, input) {
   return { rows, essayPage: exam.meta.essay ? essayPage : null };
 }
 
-export function report(questions, answers) {
+export const isDiscursive = row => row.type === 'discursive' || row.type === 'open';
+
+export function report(questions, answers, openAnswers = {}, selfReview = {}) {
   const difficulties = ['Fácil', 'Média', 'Difícil', 'Sem classificação'];
   const empty = () => ({ total: 0, correct: 0, wrong: 0, blank: 0, invalid: 0 });
   const overall = empty();
   const areas = {};
   const difficulty = Object.fromEntries(difficulties.map(label => [label, empty()]));
-  const review = questions.map(question => {
+  const discursive = questions.filter(isDiscursive).map(question => ({
+    ...question, answer: openAnswers[question.id] ?? '', selfAssessment: selfReview[question.id] ?? ''
+  }));
+  const review = questions.filter(question => !isDiscursive(question)).map(question => {
     const answer = answers[question.id] ?? null;
     const result = question.key === 'X' ? 'invalid' : !answer ? 'blank' : answer === question.key ? 'correct' : 'wrong';
     areas[question.area] ??= empty();
-    for (const stat of [overall, areas[question.area], difficulty[question.difficulty]]) {
+    for (const stat of [overall, areas[question.area], difficulty[question.difficulty] ?? difficulty['Sem classificação']]) {
       stat[result]++;
       if (result !== 'invalid') stat.total++;
     }
     return { ...question, answer, result };
   });
-  return { overall, areas, difficulty, review };
+  return { overall, areas, difficulty, review, discursive };
 }
 
 export async function extractLayout(file) {

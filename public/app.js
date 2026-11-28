@@ -1,10 +1,15 @@
-import { clockState, durationText } from './clock.js';
+import { clockDisplay, clockState, durationText } from './clock.js';
+import { answerState, downloadDraft, localDraft, persistDraft, reconcileDraft } from './exam-session.js';
+import { createStudyViews, returnToCatalog, sessionTitle } from './study.js';
 
 const main = document.querySelector('#main');
 const nav = document.querySelector('#navigation');
 const notice = document.querySelector('#notice');
 const dialog = document.querySelector('#confirm');
 const iconPaths = {
+  trophy: '<path d="M7 4h10v5a5 5 0 0 1-10 0V4Zm5 10v5m-5 1h10M7 6H4v2a4 4 0 0 0 4 4m9-6h3v2a4 4 0 0 1-4 4"/>',
+  user: '<circle cx="12" cy="8" r="3.7"/><path d="M5 20v-1.5a4.5 4.5 0 0 1 4.5-4.5h5a4.5 4.5 0 0 1 4.5 4.5V20"/>',
+  layers: '<path d="m3 9 9-5 9 5-9 5-9-5Zm0 4 9 5 9-5M3 17l9 5 9-5"/>',
   star: '<path d="M12 2.8c.5 4.8 4.4 8.7 9.2 9.2-4.8.5-8.7 4.4-9.2 9.2-.5-4.8-4.4-8.7-9.2-9.2 4.8-.5 8.7-4.4 9.2-9.2Z" fill="currentColor" stroke="none"/>',
   chart: '<path d="M4 4v16h16M8 15l4-4 3 2 5-6m-4 0h4v4"/>',
   eye: '<path d="M2.5 12s3.2-5.5 9.5-5.5 9.5 5.5 9.5 5.5-3.2 5.5-9.5 5.5S2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.6"/>',
@@ -29,12 +34,23 @@ const icon = name => '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
 const date = value => new Intl.DateTimeFormat('pt-BR').format(new Date(value));
 const percent = stat => stat.total ? new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 }).format(stat.correct / stat.total * 100) + '%' : '—';
-const examTitle = meta => meta.exam + ' ' + meta.year + ' · Dia ' + meta.day;
+const examTitle = sessionTitle;
 const link = (href, content, className = 'button secondary') => `<a class="${className}" href="${escape(href)}">${content}</a>`;
 const outbound = (href, text) => `<a class="source" href="${escape(href)}" target="_blank" rel="noopener">${escape(text)} ${icon('external')}</a>`;
 const statusLabels = { correct: 'Acerto', wrong: 'Erro', blank: 'Em branco', invalid: 'Anulada' };
 let catalog = { exams: [], attempts: [], institutions: {} };
-let user;
+let user, profileData, revisionData;
+let stopRevision;
+const study = createStudyViews({
+  main, api, state: () => ({
+    catalog, user, profileData, profile: profileData?.profile,
+    recommendation: revisionData?.recommendation && {
+      ...revisionData.recommendation, count: revisionData.recommendation.pending,
+      href: '#revisao/materia?nome=' + encodeURIComponent(revisionData.recommendation.subject)
+    },
+    mission: revisionData?.mission, activeRevision: revisionData?.active?.[0]
+  }), icon, escape, link, toast, submit
+});
 let active, clockInterval, toastTimeout, lastMark, offset, saving, dirty, endPending, routeVersion;
 
 for (const node of document.querySelectorAll('[data-icon]')) node.innerHTML = icon(node.dataset.icon);
@@ -51,7 +67,7 @@ async function api(path, method = 'GET', data) {
     throw new Error('A aplicação precisa estar aberta pelo servidor. Inicie com npm start e abra o endereço indicado no terminal.');
   }
   const value = await response.json();
-  if (!response.ok) throw new Error(value.error || 'A solicitação falhou.');
+  if (!response.ok) throw Object.assign(new Error(value.error || 'A solicitação falhou.'), { status: response.status });
   return value;
 }
 
@@ -63,8 +79,8 @@ function toast(message, persistent = false) {
 }
 
 function navigation(page) {
-  const current = ['preparar', 'prova'].includes(page) ? 'catalogo' : page;
-  nav.innerHTML = [['inicio', 'home', 'Início'], ['catalogo', 'book', 'Simulados'], ['historico', 'chart', 'Meu progresso']]
+  const current = ['preparar', 'prova', 'provas'].includes(page) ? 'catalogo' : ['historico', 'perfil-publico'].includes(page) ? 'perfil' : page;
+  nav.innerHTML = [['inicio', 'home', 'Início'], ['catalogo', 'book', 'Provas'], ['revisao', 'layers', 'Revisão'], ['ranking', 'trophy', 'Ranking'], ['perfil', 'user', 'Perfil']]
     .map(([id, symbol, label]) => `<a href="#${id}" ${current === id ? 'aria-current="page"' : ''}>${icon(symbol)} ${label}</a>`).join('');
 }
 
@@ -78,7 +94,7 @@ function accountNavigation() {
   account.innerHTML = `<details class="account-menu">
     <summary><span class="profile-avatar" aria-hidden="true">${escape([...firstName][0]?.toUpperCase())}</span><span class="profile-name">${escape(firstName)}</span>${icon('chevron')}</summary>
     <div class="account-dropdown"><strong>${escape(user.name)}</strong><small>${escape(user.email)}</small>
-    ${link('#historico', icon('chart') + ' Meu progresso', 'account-link')}
+    ${link('#perfil', icon('user') + ' Meu perfil', 'account-link')}
     <button type="button" class="account-link" id="sign-out">${icon('logout')} Sair da conta</button></div></details>`;
   const button = account.querySelector('#sign-out');
   button.onclick = async () => {
@@ -95,42 +111,6 @@ function accountNavigation() {
       button.disabled = false;
     }
   };
-}
-
-function progressCard() {
-  const completed = catalog.attempts.filter(attempt => attempt.result);
-  const latest = completed[0];
-  const grade = latest?.result.overall;
-  const ratio = grade?.total ? Math.round(grade.correct / grade.total * 100) : 0;
-  return `<aside class="progress-card" aria-labelledby="progress-heading">
-    <div class="progress-heading"><span class="tile-icon">${icon('chart')}</span><h2 id="progress-heading">Meu progresso</h2></div>
-    <div class="progress-dial" style="--score:${ratio}%"><span><strong>${grade ? percent(grade) : completed.length}</strong><small>${grade ? 'de acertos' : 'concluídos'}</small></span></div>
-    <p>${latest ? escape(examTitle(latest.exam.meta) + ' · último resultado') : 'Seu desempenho aparece aqui depois do primeiro simulado.'}</p>
-    ${link('#historico', 'Ver meu histórico ' + icon('arrow'), 'progress-link')}
-  </aside>`;
-}
-
-function hero() {
-  const welcome = user ? 'Olá, ' + escape(user.name.trim().split(/\s+/)[0]) + '!' : 'Seu treino para o ENEM';
-  const current = catalog.attempts.find(attempt => attempt.finished === null);
-  return `<div class="dashboard-intro">
-    <section class="hero" aria-labelledby="hero-heading">
-      <div class="hero-copy">
-        <p class="hero-kicker">${welcome}</p>
-        <h1 id="hero-heading">Pratique hoje.<br> Vá mais longe.</h1>
-        <p class="hero-description">Resolva provas oficiais do ENEM, acompanhe o tempo e veja seus acertos na hora.</p>
-        ${current
-          ? link('#prova/' + current.id, 'Continuar simulado ' + icon('arrow'), 'button primary hero-action')
-          : `<button class="button primary hero-action" id="choose-year" type="button">Escolher simulado ${icon('arrow')}</button>`}
-      </div>
-      <div class="hero-art" aria-hidden="true">
-        <span class="mascot-halo"></span>
-        <span class="spark spark-large">✦</span><span class="spark spark-small">✦</span>
-        <img class="hero-mascot" src="/mascote.webp" width="1243" height="1266" alt="">
-      </div>
-    </section>
-    ${progressCard()}
-  </div>`;
 }
 
 function authView(register) {
@@ -155,7 +135,9 @@ function authView(register) {
             <input id="auth-password" name="password" type="password" autocomplete="${register ? 'new-password' : 'current-password'}" ${register ? 'minlength="8" aria-describedby="password-hint"' : ''} maxlength="256" placeholder="Sua senha" required>
             <button type="button" id="toggle-password" aria-label="Mostrar senha" aria-pressed="false">${icon('eye')}</button>
           </div>
-          ${register ? '<small id="password-hint">Use pelo menos 8 caracteres.</small>' : ''}
+          ${register ? `<small id="password-hint">Use pelo menos 8 caracteres.</small>
+            <label class="check-field auth-claim"><input type="checkbox" name="claimGuest" checked> Levar meus simulados deste navegador para a conta</label>` :
+            link('#recuperacao', 'Esqueci minha senha', 'source')}
           <p class="form-error" role="alert"></p>
           <button class="button primary auth-submit" type="submit">${register ? 'Criar minha conta' : 'Entrar'} ${icon('arrow')}</button>
         </form>
@@ -177,19 +159,11 @@ function authView(register) {
   };
   submit(form, async () => {
     const credentials = Object.fromEntries(new FormData(form));
+    if (register) credentials.claimGuest = form.elements.claimGuest.checked;
     ({ user } = await api('/api/auth/' + (register ? 'register' : 'login'), 'POST', credentials));
-    toast(register ? 'Sua conta foi criada. Boas-vindas à Notch!' : 'Você entrou na sua conta.');
-    location.hash = '#inicio';
+    toast(register ? 'Sua conta foi criada.' : 'Você entrou na sua conta.');
+    location.hash = register ? '#preferencias' : '#inicio';
   });
-}
-
-function activeCard() {
-  const attempts = catalog.attempts.filter(item => item.finished === null);
-  if (!attempts.length) return '';
-  return `<section class="resume-list" aria-label="Simulados em andamento">${attempts.map(current => `<article class="resume panel">
-    <span class="tile-icon">${icon('timer')}</span>
-    <div><b>Simulado em andamento</b><p>${escape(examTitle(current.exam.meta))} · ${current.answered} de ${current.exam.meta.count} respondidas</p></div>
-    ${link('#prova/' + current.id, 'Continuar simulado ' + icon('arrow'), 'button primary')}</article>`).join('')}</section>`;
 }
 
 const dayLabel = day => day === 1 ? 'Primeiro dia' : 'Segundo dia';
@@ -212,40 +186,6 @@ function examCard(exam, personal = false) {
   </article>`;
 }
 
-let selectedYear;
-function catalogView(home) {
-  const official = catalog.exams.filter(exam => exam.official && exam.status === 'published' && exam.meta.institution === 'Inep');
-  const years = [...new Set(official.map(exam => exam.meta.year))].sort((a, b) => b - a);
-  selectedYear = years.includes(selectedYear) ? selectedYear : years[0];
-  const heading = home ? 'h2' : 'h1';
-  main.innerHTML = (home ? hero() : '') + activeCard() + `<section id="catalog-list" class="catalog" aria-labelledby="catalog-heading">
-    <div class="section-head catalog-head"><div><${heading} id="catalog-heading" tabindex="-1">Escolha o ano da prova</${heading}><p>Selecione a edição do ENEM e o dia que deseja simular.</p></div></div>
-    ${years.length ? `<div class="year-picker" role="group" aria-label="Ano da prova">
-      ${years.map(year => `<button type="button" class="year-button" data-year="${year}" aria-pressed="${year === selectedYear}">${year}</button>`).join('')}
-      </div><div class="exam-list grid" id="catalog-items"></div>` : `<div class="empty"><span class="tile-icon">${icon('book')}</span><div><h3>Nenhuma edição disponível</h3><p>Recarregue a página para tentar consultar o acervo novamente.</p></div></div>`}
-    </section>`;
-  document.querySelector('#choose-year')?.addEventListener('click', () => {
-    const button = main.querySelector('[data-year="' + selectedYear + '"]');
-    (button ?? document.querySelector('#catalog-heading')).focus({ preventScroll: true });
-    document.querySelector('#catalog-list').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
-  });
-  if (!years.length) return;
-  const list = document.querySelector('#catalog-items');
-  const picker = main.querySelector('.year-picker');
-  const update = () => {
-    for (const button of picker.querySelectorAll('button')) button.setAttribute('aria-pressed', String(Number(button.dataset.year) === selectedYear));
-    const exams = official.filter(exam => exam.meta.year === selectedYear).sort((a, b) => a.meta.day - b.meta.day);
-    list.innerHTML = exams.map(exam => examCard(exam)).join('');
-  };
-  picker.addEventListener('click', event => {
-    const button = event.target.closest('[data-year]');
-    if (!button) return;
-    selectedYear = Number(button.dataset.year);
-    update();
-  });
-  update();
-}
-
 function personalView() {
   const personal = catalog.exams.filter(exam => !exam.official);
   main.innerHTML = `<section class="subpage">${link('#catalogo', icon('left') + ' Voltar às provas do ENEM', 'back')}
@@ -254,15 +194,6 @@ function personalView() {
     <div class="grid">${personal.map(exam => examCard(exam, true)).join('') ||
       `<div class="empty"><span class="tile-icon">${icon('file')}</span><div><h3>Nenhuma prova importada</h3><p>As provas oficiais do ENEM já estão disponíveis na página inicial.</p></div></div>`}</div>
   </section>`;
-}
-
-function historyView() {
-  main.innerHTML = `<section class="subpage"><h1>Histórico de tentativas</h1><p class="lede">Acompanhe seus resultados e percentuais por área ao longo do tempo.</p>${activeCard()}
-    <div class="history-list">${catalog.attempts.filter(item => item.result).map(item => `<article class="panel history-card">
-      <div><div class="eyebrow dark">${date(item.finished)}</div><h3>${escape(examTitle(item.exam.meta))}</h3>
-      <p>${Object.entries(item.result.areas).map(([area, stat]) => escape(area) + ' ' + percent(stat)).join(' · ')}</p></div>
-      <strong>${percent(item.result.overall)}</strong>${link('#prova/' + item.id, 'Ver resultado ' + icon('arrow'))}</article>`).join('') ||
-      `<div class="empty"><span class="tile-icon">${icon('history')}</span><div><h3>Nenhuma tentativa concluída</h3><p>Seus resultados aparecerão aqui depois da entrega.</p></div>${link('#catalogo', 'Escolher uma prova ' + icon('arrow'), 'button secondary')}</div>`}</div></section>`;
 }
 
 function importView() {
@@ -354,61 +285,103 @@ async function importReview(id, version) {
   });
 }
 
+let confirmed, conflictDraft, draftAvailable = true;
+
 function prepare(id) {
   const exam = catalog.exams.find(item => item.id === id && item.status === 'published');
   if (!exam) throw new Error('Esta prova não está disponível. Selecione outra edição.');
   const { meta } = exam;
+  const params = new URLSearchParams(location.hash.split('?')[1]);
+  const suggestedMode = params.get('modo') === 'free' ? 'free' : 'timed';
   const current = catalog.attempts.find(attempt => attempt.exam.id === exam.id && attempt.finished === null);
-  const back = link(exam.official ? '#catalogo' : '#minhas-provas', icon('left') + ' Escolher outra prova', 'back');
+  const back = link(exam.official ? returnToCatalog(params) : '#minhas-provas', icon('left') + ' Voltar às provas', 'back');
   const needsLanguage = meta.institution === 'Inep' && meta.day === 1;
+  const format = { objective: 'Objetiva', mixed: 'Mista', discursive: 'Discursiva' }[meta.format] ?? 'Objetiva';
+  const areas = meta.areas?.join(', ') || areasFor(meta);
   main.innerHTML = `<section class="subpage narrow prepare-page">${back}
-    <header class="prepare-header"><span class="pill green">${exam.official ? 'Prova oficial' : 'Disponível'}</span>
-    <h1>${escape(meta.exam + ' ' + meta.year)}</h1><p>${escape(dayLabel(meta.day) + ' · ' + areasFor(meta))}</p></header>
+    <header class="prepare-header"><span class="pill green">${exam.official ? 'Prova oficial' : 'Prova própria'}</span>
+    <h1>${escape(examTitle(meta))}</h1><p>${escape(areas)}</p></header>
     ${current ? `<div class="panel form-panel"><p>Você já começou esta prova.</p>
-      ${link('#prova/' + current.id, 'Continuar simulado ' + icon('arrow'), 'button primary')}</div>` : `<form id="start-form" class="panel form-panel">
+      ${link('#prova/' + current.id, 'Continuar prova ' + icon('arrow'), 'button primary')}</div>` : `<form id="start-form" class="panel form-panel">
     <div class="summary-grid">
       <div>${icon('timer')}<strong>${durationText(meta.duration)}</strong><small>Duração oficial</small></div>
-      <div>${icon('book')}<strong>${meta.count} questões</strong><small>Múltipla escolha</small></div>
-      <div>${icon('file')}<strong>${meta.essay ? 'Com redação' : 'Sem redação'}</strong><small>${meta.essay ? 'Incluída na duração' : 'Somente questões'}</small></div></div>
+      <div>${icon('book')}<strong>${meta.count} questões</strong><small>${format}</small></div>
+      <div>${icon('file')}<strong>${meta.essay ? 'Com redação' : 'Sem redação'}</strong><small>Entrega digital</small></div></div>
     ${needsLanguage ? `<fieldset class="language-picker"><legend>Língua estrangeira</legend><div class="language-options">
       <label class="option"><input type="radio" name="language" value="en" required> Inglês</label>
       <label class="option"><input type="radio" name="language" value="es" required> Espanhol</label></div></fieldset>` : ''}
-    <p class="start-note">${icon('info')} O cronômetro começa ao iniciar. Suas respostas são salvas automaticamente.</p>
-    <p class="form-error" role="alert"></p><button class="button primary">Iniciar simulado ${icon('arrow')}</button>
+    <fieldset><legend>Modo</legend><div class="language-options">
+      <label class="option"><input type="radio" name="mode" value="timed" ${suggestedMode === 'timed' ? 'checked' : ''}> Simulado oficial</label>
+      <label class="option"><input type="radio" name="mode" value="free" ${suggestedMode === 'free' ? 'checked' : ''}> Treino livre</label>
+    </div></fieldset>
+    <p class="start-note">${icon('info')} No simulado, o tempo corre até com a aba fechada. No treino livre, você pode pausar e conferir as objetivas.</p>
+    <p class="muted">${exam.official && meta.format !== 'discursive' ? 'O melhor resultado cronometrado desta sessão soma pontos ao ranking da sua conta.' : 'Esta sessão fica no histórico pessoal.'}</p>
+    <p class="form-error" role="alert"></p><button class="button primary">Iniciar prova ${icon('arrow')}</button>
     </form>`}
     <div class="sources">
-      ${outbound('/api/exams/' + exam.id + '/booklet', 'Caderno oficial (PDF)')}
-      ${meta.consulted ? `<span>Fonte registrada em ${escape(meta.consulted.split('-').reverse().join('/'))}</span>` : ''}
-      </div></section>`;
+      ${outbound('/api/exams/' + exam.id + '/booklet', 'Caderno original (PDF)')}
+      ${meta.applicationDate ? `<span>Aplicada em ${escape(meta.applicationDate.split('-').reverse().join('/'))}</span>` : ''}
+    </div></section>`;
   const form = document.querySelector('#start-form');
   if (form) submit(form, async () => {
-    const attempt = await api('/api/exams/' + id + '/start', 'POST', { language: new FormData(form).get('language') });
-    location.hash = '#prova/' + attempt.id;
+    const { language, mode } = Object.fromEntries(new FormData(form));
+    const attempt = await api('/api/exams/' + id + '/start', 'POST', { language, mode });
+    location.hash = '#prova/' + attempt.id + (params.size ? '?' + params.toString() : '');
   });
 }
 
 function showAttempt(value) {
   active = value;
+  confirmed = answerState(value);
   offset = value.now - Date.now();
-  lastMark = 0;
+  lastMark = -1;
   dirty = false;
+  conflictDraft = null;
   endPending = false;
+  draftAvailable = true;
+  const draft = localDraft(value);
+  document.body.classList.toggle('exam-screen', value.finished === null);
   if (value.finished !== null) {
     resultView(value);
+    if (draft && reconcileDraft(draft, confirmed).changed) {
+      const banner = document.createElement('aside');
+      banner.className = 'panel draft-banner';
+      banner.innerHTML = `<p>O resultado usa somente as respostas recebidas pelo servidor. Há um rascunho neste navegador que ficou fora da entrega.</p>
+        <button type="button" class="button secondary">Salvar rascunho</button>`;
+      banner.querySelector('button').onclick = () => downloadDraft(value, draft);
+      main.prepend(banner);
+    } else persistDraft(value, confirmed);
     window.scrollTo(0, 0);
     return;
   }
-  const { meta } = value.exam;
+  if (draft) {
+    const merged = reconcileDraft(draft, confirmed);
+    if (merged.conflict) conflictDraft = draft;
+    else if (merged.changed) {
+      Object.assign(active, merged.state);
+      dirty = true;
+    }
+  }
+  const { meta } = active.exam;
+  const timed = value.mode === 'timed';
+  const params = new URLSearchParams(location.hash.split('?')[1]);
   main.innerHTML = `<section class="attempt">
-    <div class="section-head attempt-head"><div><p class="eyebrow dark">SIMULADO EM ANDAMENTO</p><h1>${escape(examTitle(meta))}</h1><p>${escape(dayLabel(meta.day) + ' · ' + meta.version)}</p></div>
-      <button class="button primary" id="finish">Entregar simulado ${icon('arrow')}</button></div>
+    <div class="section-head attempt-head"><div>
+      ${link(returnToCatalog(params), icon('left') + ' Sair da sala', 'back')}
+      <p class="eyebrow dark">${timed ? 'SIMULADO CRONOMETRADO' : 'TREINO LIVRE'}</p>
+      <h1>${escape(examTitle(meta))}</h1><p>${escape(meta.version)}${value.repeated ? ' · Repetição' : ''}</p></div>
+      <button class="button primary" id="finish">Entregar prova ${icon('arrow')}</button></div>
     <section class="time-panel panel" aria-label="Quadro de tempo">
-      <div class="time-readout"><span class="tile-icon">${icon('timer')}</span><div><small>Tempo restante</small><strong id="remaining" role="timer"></strong></div></div>
-      <div class="time-marks"><div class="time-caption">Quadro da sala <span>Marcos de 30 minutos</span></div><div id="marks" class="marks"></div></div>
+      <div class="time-readout"><span class="tile-icon">${icon('timer')}</span><div><small>${timed ? 'Tempo restante' : 'Tempo de foco'}</small>
+        <strong id="remaining" role="timer"></strong>${timed ? '<button type="button" class="plain clock-toggle" id="toggle-exact" aria-pressed="false">Mostrar segundos</button>' : ''}</div></div>
+      ${timed ? '<div class="time-marks"><div class="time-caption">Quadro da sala <span>Marcos de 30 minutos</span></div><div id="marks" class="marks"></div></div>'
+        : `<div class="time-marks"><button type="button" id="practice-timer" class="button secondary">${value.pausedAt === null ? 'Pausar' : 'Retomar treino'}</button></div>`}
       <div class="time-progress"><small>Progresso</small><strong id="progress"></strong><progress id="progress-bar" max="${value.questions.length}" aria-label="Questões respondidas"></progress></div></section>
+    <div id="draft-conflict" class="panel draft-banner" hidden></div>
+    ${value.pausedAt !== null ? '<p class="draft-banner panel" role="status">Treino pausado. Retome para responder.</p>' : ''}
     <div class="attempt-grid">
       <div class="question-column"><div class="tab-row">${meta.essay ? '<button type="button" id="questions-tab" class="tab">Questões</button><button type="button" id="essay-tab" class="tab">Redação</button>' : ''}
-      <span id="save-status" role="status">Respostas salvas</span></div>
+      <span id="save-status" role="status">Salvo</span></div>
       <article class="panel question-panel" id="question"></article></div>
       <details class="panel map-panel" id="map-container" ${matchMedia('(min-width: 850px)').matches ? 'open' : ''}>
         <summary>${icon('grid')} Mapa de questões</summary><div id="map"></div>
@@ -417,13 +390,35 @@ function showAttempt(value) {
     </div>
   </section>`;
   document.querySelector('#finish').onclick = () => {
-    const blank = active.questions.length - Object.keys(active.answers).length;
+    const blank = active.questions.length - answerCount();
     document.querySelector('#confirm-text').textContent = blank
-      ? 'Você ainda tem ' + blank + (blank === 1 ? ' questão em branco.' : ' questões em branco.') + ' Suas respostas serão corrigidas ao entregar.'
-      : 'Suas respostas serão corrigidas ao entregar.';
+      ? 'Restam ' + blank + (blank === 1 ? ' questão em branco.' : ' questões em branco.')
+      : 'Você respondeu a todas as questões.';
     dialog.returnValue = 'cancel';
     dialog.showModal();
   };
+  document.querySelector('#toggle-exact')?.addEventListener('click', event => {
+    const button = event.currentTarget;
+    const show = button.getAttribute('aria-pressed') === 'false';
+    button.setAttribute('aria-pressed', String(show));
+    button.textContent = show ? 'Ocultar segundos' : 'Mostrar segundos';
+    tick();
+  });
+  document.querySelector('#practice-timer')?.addEventListener('click', async event => {
+    const button = event.currentTarget;
+    const action = active.pausedAt === null ? 'pause' : 'resume';
+    button.disabled = true;
+    try {
+      await saveAttempt();
+      const updated = await api('/api/attempts/' + active.id + '/' + action, 'POST', {});
+      clearInterval(clockInterval);
+      showAttempt(updated);
+      document.querySelector('#practice-timer')?.focus();
+    } catch (error) {
+      toast(error.message);
+      button.disabled = false;
+    }
+  });
   if (meta.essay) {
     document.querySelector('#questions-tab').onclick = () => selectQuestion(active.questions[0].id);
     document.querySelector('#essay-tab').onclick = () => selectQuestion('essay');
@@ -431,24 +426,39 @@ function showAttempt(value) {
   if (!active.current) active.current = value.questions[0].id;
   renderQuestion();
   renderMap();
+  showDraftConflict();
   tick();
   clockInterval = setInterval(tick, 250);
+  if (dirty) scheduleSave();
+}
+
+function answerCount() {
+  return Object.keys(active.answers).length + Object.values(active.openAnswers).filter(text => text.trim()).length;
 }
 
 function tick() {
   if (!active || active.finished !== null) return;
-  const state = clockState(active.started, active.deadline, Date.now() + offset);
-  document.querySelector('#remaining').textContent = state.display;
-  if (lastMark !== state.elapsed || !document.querySelector('#marks').childElementCount) {
+  const time = document.querySelector('#remaining');
+  if (!time) return;
+  const now = Date.now() + offset;
+  if (active.mode === 'free') {
+    const extra = active.pausedAt === null ? Math.max(0, now - active.now) : 0;
+    time.textContent = clockDisplay(Math.floor((active.elapsed + extra) / 1000));
+    return;
+  }
+  const state = clockState(active.started, active.deadline, now);
+  const exact = document.querySelector('#toggle-exact').getAttribute('aria-pressed') === 'true';
+  time.textContent = exact ? state.display : durationText(Math.ceil(state.seconds / 60));
+  const marks = document.querySelector('#marks');
+  if (lastMark !== state.elapsed || !marks.childElementCount) {
     lastMark = state.elapsed;
-    document.querySelector('#marks').innerHTML = Array.from({ length: Math.floor(state.duration / 30) }, (_, i) => {
-      const minute = (i + 1) * 30;
-      return `<span class="${minute <= state.elapsed || !state.seconds ? 'elapsed' : ''}" title="${durationText(minute)}">${minute % 60 ? Math.floor(minute / 60) + ':30' : minute / 60 + 'h'}</span>`;
-    }).join('');
+    marks.innerHTML = state.marks.map(mark => `<span class="${mark.cleared ? 'elapsed' : ''}" aria-label="${mark.minutes} minutos, ${mark.cleared ? 'passaram' : 'restam'}">${mark.minutes} min</span>`).join('');
     if (state.message) toast(state.message);
   }
   if (!state.seconds && !endPending) {
     endPending = true;
+    setSaveStatus('Prazo encerrado. Consultando entrega…');
+    document.querySelector('#question')?.setAttribute('inert', '');
     void synchronize(true);
   }
 }
@@ -457,7 +467,7 @@ function renderMap() {
   const map = document.querySelector('#map');
   const previous = document.activeElement?.dataset?.question;
   map.innerHTML = '<div class="question-map">' + active.questions.map(row => {
-    const answered = !!active.answers[row.id];
+    const answered = !!(active.answers[row.id] || active.openAnswers[row.id]?.trim());
     const marked = active.marked.includes(row.id);
     return `<button type="button" class="map-number ${answered ? 'answered' : ''} ${marked ? 'marked' : ''}" data-question="${row.id}"
       aria-label="Questão ${row.number}, ${answered ? 'respondida' : 'em branco'}${marked ? ', marcada para revisão' : ''}"
@@ -468,35 +478,39 @@ function renderMap() {
     const button = event.target.closest('[data-question]');
     if (button) selectQuestion(button.dataset.question);
   };
-  const count = Object.keys(active.answers).length;
+  const count = answerCount();
   document.querySelector('#progress').textContent = count + ' de ' + active.questions.length + ' respondidas';
   document.querySelector('#progress-bar').value = count;
 }
 
 function questionMaterial(exam, row) {
   return (row.support ? pageImage(exam, row.support, 'Texto de apoio') : '') +
+    [...(row.context ?? []), ...(row.supportSections ?? [])].map(segment => pageImage(exam, segment.page, 'Texto de apoio', segment)).join('') +
     pageImage(exam, row.page, 'Questão ' + questionLabel(row), row) +
-    (row.continuation ?? []).map((segment, index) =>
-      pageImage(exam, segment.page, 'Continuação da questão ' + row.number + (index ? ' · parte ' + (index + 2) : ''), segment)).join('');
+    (row.continuation ?? []).map(segment =>
+      pageImage(exam, segment.page, 'Continuação da questão ' + row.number, segment)).join('');
 }
 
 function pageImage(exam, page, label, row) {
   const crop = row?.crop;
   const image = `<img src="/api/exams/${exam.id}/page/${page}" alt="${escape(label)}. Consulte também o PDF original." decoding="async">`;
   const cropStyle = crop ? `style="--ratio:${crop.ratio};--width:${100 / crop.width}%;--left:${-crop.x / crop.width * 100}%;--top:${-crop.y / crop.height * 100}%;"` : '';
-  return `<figure class="pdf-page"><a class="${crop ? 'cropped' : ''}" ${cropStyle} href="/api/exams/${exam.id}/booklet#page=${page}" target="_blank" rel="noopener" aria-label="Abrir ${escape(label)} no PDF">${image}</a>
-    <figcaption>${outbound('/api/exams/' + exam.id + '/booklet#page=' + page, 'Abrir página ' + page + ' no PDF')}</figcaption>
+  const href = '/api/exams/' + exam.id + '/booklet#page=' + page;
+  return `<figure class="pdf-page"><a class="${crop ? 'cropped' : ''}" ${cropStyle} href="${href}" target="_blank" rel="noopener" aria-label="Ampliar ${escape(label)} no PDF">${image}</a>
+    <figcaption>${outbound(href, 'Ampliar página ' + page + ' no PDF')}</figcaption>
     ${row?.text ? `<details><summary>Texto extraído da página</summary><p class="essay-text">${escape(row.text)}</p></details>` : ''}</figure>`;
 }
 
 function renderQuestion(focus = false) {
   const panel = document.querySelector('#question');
   const isEssay = active.current === 'essay';
+  const blocked = active.pausedAt !== null || endPending || !!conflictDraft;
+  const disabled = blocked ? 'disabled' : '';
   document.querySelector('#questions-tab')?.setAttribute('aria-pressed', String(!isEssay));
   document.querySelector('#essay-tab')?.setAttribute('aria-pressed', String(isEssay));
   if (isEssay) {
     panel.innerHTML = `<h2 tabindex="-1">Redação</h2>${pageImage(active.exam, active.exam.essayPage, 'Proposta de redação')}
-      <label for="essay">Seu texto</label><textarea id="essay" rows="12" maxlength="30000" placeholder="Escreva sua redação aqui…"></textarea>`;
+      <label for="essay">Seu texto</label><textarea id="essay" rows="12" maxlength="30000" ${disabled}></textarea>`;
     const textarea = panel.querySelector('textarea');
     textarea.value = active.essay;
     textarea.oninput = () => { active.essay = textarea.value; scheduleSave(); };
@@ -504,22 +518,48 @@ function renderQuestion(focus = false) {
     const index = active.questions.findIndex(row => row.id === active.current);
     const row = active.questions[index];
     const marked = active.marked.includes(row.id);
-    panel.innerHTML = `<div class="section-head question-head"><div><p class="eyebrow dark">${escape(row.area)}</p>
-      <h2 tabindex="-1">Questão ${questionLabel(row)}</h2></div><button id="flag" class="button secondary" type="button" aria-pressed="${marked}">${icon('flag')} <span>${marked ? 'Marcada para revisão' : 'Marcar para revisão'}</span></button></div>
+    const open = row.type === 'discursive' || row.type === 'open';
+    const free = active.mode === 'free';
+    panel.innerHTML = `<div class="section-head question-head"><div><p class="eyebrow dark">${escape(row.subject ?? row.area)}</p>
+      <h2 tabindex="-1">Questão ${questionLabel(row)}</h2></div><button id="flag" class="button secondary" type="button" aria-pressed="${marked}" ${disabled}>${icon('flag')} <span>${marked ? 'Marcada para revisão' : 'Marcar para revisão'}</span></button></div>
       ${questionMaterial(active.exam, row)}
-      <fieldset class="answers"><legend>Selecione sua resposta</legend>${[...(active.exam.meta.alternatives || 'ABCDE')].map(letter => `<label class="option">
-        <input type="radio" name="answer" value="${letter}" ${active.answers[row.id] === letter ? 'checked' : ''}>
-        <span class="letter" aria-hidden="true">${letter}</span><span>${escape(row.options?.[letter] || 'Alternativa ' + letter)}</span></label>`).join('')}</fieldset>
-      <button type="button" class="plain" id="clear" ${active.answers[row.id] ? '' : 'disabled'}>Limpar resposta</button>
-      <div class="question-actions"><button class="button secondary" id="previous" ${index ? '' : 'disabled'}>${icon('left')} Anterior</button>
-      <button class="button primary" id="next" ${index === active.questions.length - 1 ? 'disabled' : ''}>Próxima ${icon('arrow')}</button></div>`;
-    panel.querySelector('.answers').onchange = event => {
-      active.answers[row.id] = event.target.value;
-      panel.querySelector('#clear').disabled = false;
-      renderMap();
-      scheduleSave();
-    };
-    panel.querySelector('#clear').onclick = () => { delete active.answers[row.id]; renderQuestion(); renderMap(); scheduleSave(); };
+      ${open ? `<label for="open-answer">Sua resposta</label><textarea id="open-answer" rows="7" maxlength="6000" ${disabled}></textarea>`
+        : `<fieldset class="answers" ${disabled}><legend>Selecione sua resposta</legend>${[...(active.exam.meta.alternatives || 'ABCDE')].map(letter => `<label class="option">
+          <input type="radio" name="answer" value="${letter}" ${active.answers[row.id] === letter ? 'checked' : ''}>
+          <span class="letter">${letter}</span><span>${escape(row.options?.[letter] || '')}</span></label>`).join('')}</fieldset>
+        <div class="answer-tools">
+          <button type="button" class="plain" id="clear" ${blocked || !active.answers[row.id] ? 'disabled' : ''}>Limpar resposta</button>
+          ${free ? `<button type="button" class="button secondary" id="practice-check" ${blocked || !active.answers[row.id] ? 'disabled' : ''}>Conferir resposta</button>` : ''}
+        </div><p class="answer-feedback" role="status"></p>`}
+      <div class="question-actions"><button class="button secondary" id="previous" ${index && !blocked ? '' : 'disabled'}>${icon('left')} Anterior</button>
+      <button class="button primary" id="next" ${index === active.questions.length - 1 || blocked ? 'disabled' : ''}>Próxima ${icon('arrow')}</button></div>`;
+    if (open) {
+      const textarea = panel.querySelector('#open-answer');
+      textarea.value = active.openAnswers[row.id] ?? '';
+      textarea.oninput = () => { active.openAnswers[row.id] = textarea.value; renderMap(); scheduleSave(); };
+    } else {
+      const check = panel.querySelector('#practice-check');
+      panel.querySelector('.answers').onchange = event => {
+        active.answers[row.id] = event.target.value;
+        panel.querySelector('#clear').disabled = false;
+        if (check) check.disabled = false;
+        panel.querySelector('.answer-feedback').textContent = '';
+        renderMap();
+        scheduleSave();
+      };
+      panel.querySelector('#clear').onclick = () => { delete active.answers[row.id]; renderQuestion(); renderMap(); scheduleSave(); };
+      if (check) check.onclick = async () => {
+        check.disabled = true;
+        try {
+          await saveAttempt();
+          const { feedback } = await api('/api/attempts/' + active.id + '/check', 'POST', { question: row.id });
+          const output = panel.querySelector('.answer-feedback');
+          if (feedback && active.current === row.id) output.textContent = feedback.invalid ? 'Questão anulada.'
+            : (feedback.answer === feedback.key ? 'Resposta correta. ' : 'Vamos conferir. ') + 'Gabarito: ' + feedback.key + '.';
+        } catch (error) { toast(error.message); }
+        finally { check.disabled = false; }
+      };
+    }
     panel.querySelector('#flag').onclick = () => {
       const index = active.marked.indexOf(row.id);
       if (index === -1) active.marked.push(row.id);
@@ -537,7 +577,7 @@ function renderQuestion(focus = false) {
 }
 
 function selectQuestion(id) {
-  if (active.current === id) return;
+  if (active.current === id || active.pausedAt !== null || endPending || conflictDraft) return;
   active.current = id;
   renderQuestion(true);
   renderMap();
@@ -549,8 +589,36 @@ function setSaveStatus(message) {
   if (element) element.textContent = message;
 }
 
+function showDraftConflict() {
+  const panel = document.querySelector('#draft-conflict');
+  if (!panel) return;
+  panel.hidden = !conflictDraft;
+  if (!conflictDraft) return;
+  setSaveStatus('Rascunho pendente');
+  panel.innerHTML = `<p>Há respostas diferentes nesta aba e no servidor.</p>
+    <button type="button" class="button secondary" data-draft="server">Manter o salvo</button>
+    <button type="button" class="button primary" data-draft="local">Aplicar meu rascunho</button>`;
+  panel.onclick = event => {
+    const choice = event.target.closest('[data-draft]')?.dataset.draft;
+    if (!choice || !conflictDraft) return;
+    Object.assign(active, choice === 'local' ? reconcileDraft(conflictDraft, confirmed).state : confirmed);
+    conflictDraft = null;
+    if (!active.current) active.current = active.questions[0].id;
+    renderQuestion(true);
+    renderMap();
+    showDraftConflict();
+    scheduleSave();
+  };
+}
+
 function scheduleSave() {
   dirty = true;
+  if (!conflictDraft) draftAvailable = persistDraft(active, confirmed);
+  if (conflictDraft) return;
+  if (!navigator.onLine) {
+    setSaveStatus(draftAvailable ? 'Sem conexão · rascunho neste navegador' : 'Sem conexão · rascunho somente nesta aba');
+    return;
+  }
   setSaveStatus('Salvando…');
   void saveAttempt().catch(() => {});
 }
@@ -558,11 +626,14 @@ function scheduleSave() {
 function saveAttempt(finish = false) {
   if (saving) return saving.then(() => saveAttempt(finish));
   if (!active || active.finished !== null || (!dirty && !finish)) return Promise.resolve();
+  if (conflictDraft) return Promise.reject(new Error('Resolva o rascunho pendente antes de entregar.'));
+  if (!navigator.onLine) return Promise.reject(new Error('Sem conexão. Reconecte para enviar as respostas.'));
   const snapshot = active;
+  const previous = confirmed;
   dirty = false;
-  const { answers, marked, essay, current, revision } = snapshot;
-  saving = api('/api/attempts/' + snapshot.id + (finish ? '/finish' : ''), finish ? 'POST' : 'PATCH',
-    { answers, marked, essay, current, revision }).then(value => {
+  const payload = answerState(snapshot);
+  draftAvailable = persistDraft(snapshot, previous);
+  saving = api('/api/attempts/' + snapshot.id + (finish ? '/finish' : ''), finish ? 'POST' : 'PATCH', payload).then(value => {
     if (active !== snapshot) return;
     offset = value.now - Date.now();
     if (value.finished !== null) {
@@ -571,37 +642,49 @@ function saveAttempt(finish = false) {
       showAttempt(value);
       return;
     }
+    confirmed = answerState(value);
     snapshot.revision = value.revision;
-    setSaveStatus(dirty ? 'Salvando…' : 'Respostas salvas');
-  }).catch(error => {
+    if (!dirty) Object.assign(snapshot, confirmed);
+    draftAvailable = persistDraft(snapshot, confirmed);
+    setSaveStatus(dirty ? 'Salvando…' : 'Salvo');
+  }).catch(async error => {
     if (active !== snapshot) return;
     dirty = true;
-    setSaveStatus('Alterações pendentes');
-    toast(error.message, true);
+    setSaveStatus(!navigator.onLine || error instanceof TypeError
+      ? (draftAvailable ? 'Sem conexão · rascunho neste navegador' : 'Sem conexão · rascunho somente nesta aba')
+      : 'Alterações pendentes');
+    if (error.status === 409) {
+      await synchronize(true, { base: previous, state: answerState(snapshot) });
+    } else if (!(error instanceof TypeError)) toast(error.message, true);
     throw error;
   }).finally(() => { saving = undefined; });
   return saving;
 }
 
-async function synchronize(expires = false) {
+async function synchronize(expires = false, unsaved = null) {
   const snapshot = active;
   if (!snapshot || snapshot.finished !== null) return;
+  if (!navigator.onLine) {
+    setSaveStatus('Sem conexão · respostas pendentes neste navegador');
+    return;
+  }
   try {
     if (!expires) await saveAttempt();
     const value = await api('/api/attempts/' + snapshot.id);
     if (active !== snapshot) return;
     offset = value.now - Date.now();
-    if (value.finished !== null) {
+    if (value.finished !== null || value.revision !== snapshot.revision || value.pausedAt !== snapshot.pausedAt) {
+      if (unsaved) persistDraft({ ...snapshot, ...unsaved.state }, unsaved.base);
       clearInterval(clockInterval);
       if (dialog.open) dialog.close();
       showAttempt(value);
     } else {
       endPending = false;
+      document.querySelector('#question')?.removeAttribute('inert');
       tick();
     }
   } catch (error) {
     if (expires) setTimeout(() => { if (active === snapshot) endPending = false; }, 4000);
-    toast(error.message);
   }
 }
 
@@ -610,7 +693,7 @@ dialog.addEventListener('close', async () => {
   const button = document.querySelector('#finish');
   if (button) button.disabled = true;
   try { await saveAttempt(true); }
-  catch { /* The save status announces the error. */ }
+  catch (error) { toast(error.message); }
   finally { if (button) button.disabled = false; }
 });
 
@@ -621,8 +704,20 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
+window.addEventListener('online', () => {
+  if (active?.finished === null) {
+    endPending = false;
+    tick();
+    void synchronize(endPending);
+  }
+});
+
+window.addEventListener('offline', () => {
+  if (active?.finished === null) setSaveStatus('Sem conexão · alterações ficam neste navegador');
+});
+
 window.addEventListener('beforeunload', event => {
-  if (active?.finished === null && (dirty || saving)) {
+  if (active?.finished === null && dirty && !draftAvailable) {
     event.preventDefault();
     event.returnValue = '';
   }
@@ -634,50 +729,210 @@ function statsTable(stats, heading) {
 }
 
 function resultView(attempt) {
+  document.body.dataset.page = 'resultado';
   const { result, exam } = attempt;
-  main.innerHTML = `<section class="subpage results">${link('#historico', icon('left') + ' Voltar ao histórico', 'back')}
-    <header class="result-banner"><div><p class="eyebrow"><span></span> SIMULADO ENTREGUE</p><h1>${escape(examTitle(exam.meta))}</h1><p>${escape(exam.meta.version)} · ${date(attempt.finished)}</p></div>
-    <div class="score"><strong>${percent(result.overall)}</strong><span>${result.overall.correct} de ${result.overall.total} acertos</span></div></header>
-    <section class="panel form-panel"><h2>Desempenho por área</h2>
-      <p class="muted">${escape(exam.meta.scoring)} ${exam.meta.institution === 'Inep' ? 'A nota oficial do ENEM é calculada pela TRI.' : ''}</p>${statsTable(result.areas, 'Área')}</section>
-    <section class="panel form-panel"><h2>Desempenho por dificuldade</h2><p class="muted">Questões sem uma fonte de dificuldade rastreável aparecem como “Sem classificação”.</p>${statsTable(result.difficulty, 'Dificuldade')}</section>
-    ${exam.meta.essay ? `<section class="panel form-panel"><h2>Redação</h2><p>${attempt.essay.trim() ? 'Redação entregue, aguardando correção' : 'Redação em branco'}</p>
-      ${attempt.essay.trim() ? `<details><summary>Consultar texto entregue</summary><p class="essay-text">${escape(attempt.essay)}</p></details>` : ''}</section>` : ''}
-    <section class="panel form-panel"><h2>Revisão de questões</h2><div class="filters review-filters">
-      ${[['area','Área',Object.keys(result.areas)],['difficulty','Dificuldade',Object.keys(result.difficulty)],['result','Resultado',Object.keys(statusLabels)]].map(([name,label,options]) => `<label>${label}
+  const grade = result.overall ?? { total: 0, correct: 0, wrong: 0, blank: 0, invalid: 0 };
+  const standout = grade.total > 0 && 100 * grade.correct > 70 * grade.total;
+  const ratio = grade.total > 0 ? new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 2 }).format(100 * grade.correct / grade.total) + '%' : null;
+  const elapsed = attempt.elapsed ?? attempt.elapsedMs ?? Math.max(0, attempt.finished - attempt.started);
+  const displayTime = clockDisplay(Math.floor(Math.max(0, elapsed) / 1000));
+  const rows = result.review ?? [];
+  const errors = new Map();
+  for (const row of rows) if (row.result === 'wrong') {
+    const subject = row.subject || (row.language === 'en' ? 'Inglês' : row.language === 'es' ? 'Espanhol' : row.area);
+    if (subject) errors.set(subject, 1 + (errors.get(subject) ?? 0));
+  }
+  const change = result.evolution;
+  const keyLink = exam.meta.keySource || exam.meta.keyMirror ? '/api/attempts/' + attempt.id + '/key' : '';
+  const discursive = result.discursive ?? [];
+  main.innerHTML = `<section class="subpage results">
+    <div class="actions">${link('#historico', icon('left') + ' Histórico', 'back')}
+      ${link(returnToCatalog(), 'Voltar às provas', 'back')}</div>
+    <header class="completion-ticket ${standout ? 'earned' : ''}" id="completion">
+      <div><p class="ticket-kicker">${attempt.mode === 'free' ? 'Treino livre entregue' : 'Prova entregue'}</p>
+        <h1>${escape(examTitle(exam.meta))}</h1>
+        <p>${icon('timer')} <time>${displayTime}</time> de prova · ${date(attempt.finished)}</p>
+        ${standout ? '<span class="achievement-seal">Destaque Notch · acima de 70%</span>' : ''}
+        <div class="actions completion-actions">
+          <button type="button" class="button primary" id="open-diagnosis">Ver resultado ${icon('arrow')}</button>
+          ${grade.wrong ? '<button type="button" class="button secondary" id="open-errors">Ver meus erros</button>' : ''}
+          ${standout ? '<button type="button" class="button secondary" id="save-reward">Salvar cartão</button>' : ''}
+          <button type="button" class="button secondary" id="skip-celebration">Pular animação</button>
+        </div>
+      </div>
+      <span class="ticket-notch" aria-hidden="true">${icon('star')}</span>
+      <img class="completion-mascot" src="/mascote-entrega.webp" width="640" height="640" alt="">
+    </header>
+    <section id="diagnosis" class="panel form-panel" aria-labelledby="diagnosis-title">
+      <h2 id="diagnosis-title" tabindex="-1">Acertos nas objetivas</h2>
+      ${ratio ? `<div class="result-total"><strong>${ratio}</strong><p>${grade.correct} de ${grade.total} questões válidas</p></div>` : '<p>Sem questões objetivas avaliáveis.</p>'}
+      ${change != null ? `<p>${change > 0 ? '+' : ''}${new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 2 }).format(change)} pontos percentuais ante a tentativa comparável anterior.</p>` : ''}
+      ${rows.length ? `<div class="diagnosis-counts">${[['correct','Acertos'], ['wrong','Erros'], ['blank','Em branco'], ['invalid','Anuladas']].map(([id, name]) =>
+        `<button class="diagnosis-count ${id}" type="button" data-status="${id}"><strong>${grade[id] ?? 0}</strong><span>${name}</span></button>`).join('')}</div>` : ''}
+      ${exam.meta.institution === 'Inep' && ratio ? '<p class="muted">Percentual bruto de acertos. A nota oficial do ENEM é calculada pela TRI.</p>' : ''}
+    </section>
+    ${errors.size ? `<section class="panel form-panel"><h2>Seus erros foram para os cadernos</h2><div class="actions destination-links">${[...errors].map(([subject, count]) =>
+      link('#revisao/materia?nome=' + encodeURIComponent(subject), escape(subject) + ' (' + count + ') ' + icon('arrow'))).join('')}</div></section>` : ''}
+    ${Object.keys(result.areas ?? {}).length ? `<section class="panel form-panel"><h2>Desempenho por área</h2>
+      <p class="muted">${escape(exam.meta.scoring)}</p>${statsTable(result.areas, 'Área')}</section>` : ''}
+    ${exam.meta.essay ? `<section class="panel form-panel"><h2>Redação</h2><p>Sem nota de redação</p>
+      ${attempt.essay?.trim() ? `<details><summary>Consultar texto entregue</summary><p class="essay-text">${escape(attempt.essay)}</p></details>` : '<p>Redação em branco.</p>'}</section>` : ''}
+    ${discursive.length ? `<section class="panel form-panel"><h2>Respostas discursivas</h2>
+      ${discursive.map(row => `<details class="review-item"><summary>Questão ${escape(questionLabel(row))} · ${row.answer ? 'Respondida' : 'Em branco'}</summary>
+        <div class="review-body">
+        <h3>Sua resposta</h3><p class="essay-text">${escape(row.answer || 'Em branco')}</p>
+        ${row.expectedAnswer || row.criteria ? `<h3>Resposta esperada ou critérios oficiais</h3><p class="essay-text">${escape(row.expectedAnswer || row.criteria)}</p>` : ''}
+        ${keyLink ? outbound(keyLink, 'Critérios ou respostas oficiais (PDF)') : ''}
+        <label>Autoavaliação
+          <select class="self-assessment" data-question="${escape(row.id)}">
+            ${Object.entries({ '': 'Sem autoavaliação', complete: 'Resposta completa', partial: 'Resposta parcial', review: 'Preciso revisar' }).map(([value, label]) =>
+              `<option value="${value}" ${row.selfAssessment === value ? 'selected' : ''}>${label}</option>`).join('')}
+          </select>
+        </label><p class="assessment-status muted" aria-live="polite"></p>
+        </div></details>`).join('')}
+      </section>` : ''}
+    ${rows.length ? `<section class="panel form-panel" id="review-diagnosis"><h2 tabindex="-1">Questões da prova</h2>
+      <div class="filters review-filters">${[['area','Área',Object.keys(result.areas ?? {})],['difficulty','Dificuldade',Object.keys(result.difficulty ?? {})],['result','Resultado',Object.keys(statusLabels)]].map(([name,label,options]) => `<label>${label}
         <select data-review-filter="${name}"><option value="">Todos</option>${options.map(option => `<option value="${escape(option)}">${escape(name === 'result' ? statusLabels[option] : option)}</option>`).join('')}</select></label>`).join('')}</div>
-      <div id="review-items"></div></section>
-    <div class="sources">${exam.meta.bookletSource ? outbound(exam.meta.bookletSource, 'Caderno oficial') : ''}${exam.meta.keySource ? outbound(exam.meta.keySource, 'Gabarito definitivo oficial') : ''}</div>
+      <div id="review-items"></div></section>` : ''}
+    <div class="sources">${exam.documentAvailable ? outbound('/api/exams/' + exam.id + '/booklet', 'Caderno da prova') : ''}${keyLink ? outbound(keyLink, 'Gabarito oficial (PDF)') : ''}${exam.meta.keySource ? outbound(exam.meta.keySource, 'Fonte oficial do gabarito') : ''}</div>
+    ${standout ? `<dialog id="reward-dialog" aria-labelledby="reward-heading"><form method="dialog">
+      <h2 id="reward-heading">Salvar seu cartão</h2><p>O cartão contém prova, percentual e acertos. Ele será baixado no seu aparelho.</p>
+      <label class="check-field" id="reward-nickname-field" hidden><input type="checkbox" name="nickname"> Incluir meu apelido</label>
+      <div class="actions"><button class="button secondary" value="cancel">Cancelar</button><button class="button primary" value="save">Baixar cartão</button></div></form></dialog>` : ''}
   </section>`;
-  const fieldset = document.querySelector('.review-filters');
-  const update = () => {
-    const rows = result.review.filter(row => [...fieldset.querySelectorAll('select')].every(select => !select.value || select.value === row[select.dataset.reviewFilter]));
-    const list = document.querySelector('#review-items');
-    list.innerHTML = rows.map(row => `<details class="review-item" data-id="${row.id}"><summary><b>Questão ${questionLabel(row)}</b> <span>${escape(row.area)}</span><span class="pill ${row.result}">${statusLabels[row.result]}</span></summary>
-      <div class="review-body"><p>Sua resposta <strong>${row.answer || 'Em branco'}</strong> · Gabarito <strong>${row.key === 'X' ? 'Questão anulada' : row.key}</strong></p>
-      ${exam.meta.keySource ? outbound(exam.meta.keySource, 'Fonte do gabarito') : ''}<div class="review-pdf"></div></div></details>`).join('') || '<p>Nenhuma questão corresponde a esses filtros.</p>';
-    list.querySelectorAll('details').forEach(details => details.addEventListener('toggle', () => {
-      const target = details.querySelector('.review-pdf');
-      if (!details.open || target.childElementCount) return;
-      const row = rows.find(item => item.id === details.dataset.id);
-      target.innerHTML = questionMaterial(exam, row);
-    }));
+  for (const select of main.querySelectorAll('.self-assessment')) {
+    let savedRating = select.value;
+    select.onchange = async () => {
+      const rating = select.value;
+      const status = select.closest('.review-body').querySelector('.assessment-status');
+      select.disabled = true;
+      status.textContent = 'Salvando…';
+      try {
+        await api('/api/attempts/' + attempt.id + '/self-assessment', 'POST', { question: select.dataset.question, rating });
+        savedRating = rating;
+        status.textContent = 'Autoavaliação salva.';
+      } catch (error) {
+        select.value = savedRating;
+        status.textContent = error.message;
+      } finally { select.disabled = false; }
+    };
+  }
+  const completion = main.querySelector('#completion');
+  const skip = main.querySelector('#skip-celebration');
+  const jump = selector => {
+    const title = main.querySelector(selector);
+    title.focus();
+    title.scrollIntoView({ block: 'start' });
   };
-  fieldset.onchange = update;
-  update();
+  skip.onclick = () => {
+    completion.classList.add('animation-skipped');
+    skip.hidden = true;
+  };
+  main.querySelector('#open-diagnosis').onclick = () => {
+    skip.onclick();
+    jump('#diagnosis-title');
+  };
+  const fieldset = main.querySelector('.review-filters');
+  if (fieldset) {
+    const update = () => {
+      const entries = rows.filter(row => [...fieldset.querySelectorAll('select')].every(select => !select.value || select.value === row[select.dataset.reviewFilter]));
+      const list = main.querySelector('#review-items');
+      list.innerHTML = entries.map(row => `<details class="review-item" data-id="${escape(row.id)}"><summary><b>Questão ${escape(questionLabel(row))}</b> <span>${escape(row.subject || row.area)}</span><span class="pill ${escape(row.result)}">${statusLabels[row.result]}</span></summary>
+        <div class="review-body"><p>Sua resposta <strong>${escape(row.answer || 'Em branco')}</strong> · Gabarito <strong>${row.key === 'X' ? 'Questão anulada' : escape(row.key)}</strong></p>
+        ${exam.meta.keySource ? outbound(exam.meta.keySource, 'Fonte do gabarito') : ''}<div class="review-pdf"></div></div></details>`).join('') || '<p>Nenhuma questão corresponde a esses filtros.</p>';
+      for (const details of list.querySelectorAll('details')) details.addEventListener('toggle', () => {
+        const target = details.querySelector('.review-pdf');
+        if (!details.open || target.childElementCount) return;
+        target.innerHTML = questionMaterial(exam, entries.find(entry => entry.id === details.dataset.id));
+      });
+    };
+    fieldset.onchange = update;
+    update();
+    const showOnly = status => {
+      fieldset.querySelector('[data-review-filter="result"]').value = status;
+      update();
+      jump('#review-diagnosis h2');
+    };
+    for (const button of main.querySelectorAll('[data-status]')) button.onclick = () => showOnly(button.dataset.status);
+    main.querySelector('#open-errors')?.addEventListener('click', () => showOnly('wrong'));
+  }
+  if (!standout) return;
+  const reward = main.querySelector('#reward-dialog');
+  const label = reward.querySelector('#reward-nickname-field');
+  const shareName = reward.querySelector('[name="nickname"]');
+  let nickname = '';
+  main.querySelector('#save-reward').onclick = async () => {
+    reward.returnValue = 'cancel';
+    shareName.checked = false;
+    label.hidden = true;
+    reward.showModal();
+    if (user) {
+      try { nickname = (await api('/api/profile')).profile?.nickname ?? ''; }
+      catch { nickname = ''; }
+      label.hidden = !nickname;
+    }
+  };
+  reward.onclose = () => {
+    if (reward.returnValue !== 'save') return;
+    saveResultCard(examTitle(exam.meta), ratio, grade, shareName.checked ? nickname : '');
+  };
+}
+
+function saveResultCard(title, ratio, grade, nickname) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 800;
+  canvas.height = 1120;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#FAF8F2';
+  ctx.fillRect(0, 0, 800, 1120);
+  ctx.fillStyle = '#FFD34E';
+  ctx.fillRect(45, 45, 710, 1030);
+  ctx.fillStyle = '#172344';
+  ctx.font = 'bold 46px sans-serif';
+  ctx.fillText('NOTCH.', 90, 145);
+  ctx.font = 'bold 34px sans-serif';
+  ctx.fillText('Destaque nas objetivas', 90, 250, 620);
+  ctx.font = 'bold 37px sans-serif';
+  ctx.fillText(title, 90, 345, 620);
+  ctx.fillStyle = '#214DBC';
+  ctx.font = 'bold 130px sans-serif';
+  ctx.fillText(ratio, 84, 575, 630);
+  ctx.fillStyle = '#172344';
+  ctx.font = 'bold 34px sans-serif';
+  ctx.fillText(grade.correct + ' de ' + grade.total + ' questões válidas', 90, 655, 620);
+  if (nickname) {
+    ctx.font = 'bold 31px sans-serif';
+    ctx.fillText(nickname, 90, 900, 620);
+  }
+  canvas.toBlob(blob => {
+    if (!blob) return;
+    const url = URL.createObjectURL(blob);
+    const download = document.createElement('a');
+    download.download = 'notch-resultado.png';
+    download.href = url;
+    download.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+  }, 'image/png');
 }
 
 routeVersion = 0;
 async function render() {
   const version = ++routeVersion;
   clearInterval(clockInterval);
-  const [page, id] = (location.hash.slice(1) || 'inicio').split('/');
+  const [route, query] = (location.hash.slice(1) || 'inicio').split('?');
+  const [page, id] = route.split('/');
+  const params = new URLSearchParams(query);
+  stopRevision?.();
+  stopRevision = undefined;
+  const isCurrent = () => version === routeVersion;
   navigation(page);
   const authPage = page === 'entrar' || page === 'cadastro';
   document.body.classList.toggle('auth-screen', authPage);
   document.body.dataset.page = page;
+  document.body.classList.toggle('exam-screen', page === 'prova' && !!active && active.finished === null);
   try {
-    if (active?.finished === null) await saveAttempt();
+    if (active?.finished === null) await saveAttempt().catch(() => {});
     if (version !== routeVersion) return;
     active = undefined;
     if (user === undefined) {
@@ -704,18 +959,47 @@ async function render() {
         user = value.user;
         accountNavigation();
       }
+      if (['inicio', 'perfil', 'historico', 'preferencias'].includes(page)) {
+        const [profileResult, revisionResult] = await Promise.all([
+          user ? api('/api/profile') : null,
+          page === 'inicio' ? api('/api/revision').catch(() => null) : null
+        ]);
+        if (!isCurrent()) return;
+        profileData = profileResult;
+        revisionData = revisionResult;
+        const goalArea = profileResult?.profile.goal?.area;
+        const subject = goalArea && revisionData?.subjects.find(group => group.name.localeCompare(goalArea, 'pt-BR', { sensitivity: 'base' }) === 0);
+        if (subject) {
+          revisionData.mission = { subject: subject.name, target: 5, recovered: subject.weekly ?? 0 };
+          if (subject.pending) revisionData.recommendation = { subject: subject.name, pending: subject.pending };
+        }
+      }
       if (page === 'importar') importView();
-      else if (page === 'historico') historyView();
+      else if (page === 'historico') study.historyView();
+      else if (page === 'perfil') study.profileView(params);
+      else if (page === 'perfil-publico') await study.publicProfileView(id, isCurrent);
+      else if (page === 'preferencias' && user) study.onboardingView(profileData?.profile);
+      else if (page === 'ranking') await study.rankingView(params, isCurrent);
+      else if (page === 'recuperacao') await study.recoveryView(isCurrent);
+      else if (page === 'revisao') {
+        const { renderRevision, closeRevision } = await import('./revision.js');
+        if (!isCurrent()) return;
+        stopRevision = closeRevision;
+        await renderRevision(main, api, id, params);
+      }
       else if (page === 'minhas-provas') personalView();
       else if (page === 'conferir') await importReview(id, version);
       else if (page === 'preparar') prepare(id);
-      else catalogView(page !== 'catalogo');
+      else if (['catalogo', 'provas'].includes(page)) study.libraryView(params);
+      else study.homeView();
     }
+    if (!isCurrent()) return;
     window.scrollTo(0, 0);
     if (version > 1) main.focus({ preventScroll: true });
   } catch (error) {
     if (version !== routeVersion) return;
-    document.body.classList.remove('auth-screen');
+    document.body.classList.remove('auth-screen', 'exam-screen');
+    document.body.dataset.page = 'erro';
     main.innerHTML = `<div class="empty page-error"><div><h2>Não foi possível abrir esta página</h2><p>${escape(error.message)}</p></div>${link('#inicio', 'Voltar ao início')}</div>`;
   }
 }

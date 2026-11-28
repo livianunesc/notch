@@ -7,9 +7,12 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { institutions, extractPdf, extractLayout, questionLayout, suggestQuestions, validateReview, report } from './exam.js';
-import { officialOwner, seedCatalog } from './catalog.js';
+import { institutions, extractPdf, extractLayout, questionLayout, suggestQuestions, validateReview } from './exam.js';
+import { keyVersion, officialOwner, seedCatalog } from './catalog.js';
 import { createAuth, publicUser } from './auth.js';
+import { createAttempts, migrateAttempts } from './attempts.js';
+import { createProfileRanking } from './profile-ranking.js';
+import { createRevision } from './revision.js';
 
 const run = promisify(execFile);
 const publicDir = fileURLToPath(new URL('./public/', import.meta.url));
@@ -19,15 +22,29 @@ const staticTypes = {
   '/app.js': 'text/javascript; charset=utf-8',
   '/clock.js': 'text/javascript; charset=utf-8',
   '/style.css': 'text/css; charset=utf-8',
-  '/mascote.webp': 'image/webp'
+  '/mascote.webp': 'image/webp',
+  '/mascote-revisao.webp': 'image/webp',
+  '/mascote-entrega.webp': 'image/webp',
+  '/study.js': 'text/javascript; charset=utf-8',
+  '/revision.js': 'text/javascript; charset=utf-8',
+  '/exam-session.js': 'text/javascript; charset=utf-8',
+  '/study.css': 'text/css; charset=utf-8',
+  '/review.css': 'text/css; charset=utf-8',
+  '/exam-session.css': 'text/css; charset=utf-8',
+  '/fonts/bricolage-grotesque.woff2': 'font/woff2',
+  '/fonts/source-sans-3.woff2': 'font/woff2'
 };
 const encode = JSON.stringify;
 const decode = JSON.parse;
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
-const publicExam = exam => ({
-  id: exam.id, meta: exam.meta, status: exam.status, pageCount: exam.page_count,
-  essayPage: exam.essay_page, documentAvailable: !!exam.has_booklet, official: exam.owner === officialOwner
-});
+function publicExam(exam, includeKey = false) {
+  const { keySource, keyMirror, ...meta } = exam.meta;
+  if (includeKey || exam.status === 'draft') Object.assign(meta, { keySource, keyMirror });
+  return {
+    id: exam.id, meta, status: exam.status, pageCount: exam.page_count,
+    essayPage: exam.essay_page, documentAvailable: !!exam.has_booklet, official: exam.owner === officialOwner
+  };
+}
 
 function fail(status, message) {
   throw Object.assign(new Error(message), { status });
@@ -44,8 +61,8 @@ async function body(req, limit = 100_000) {
   return Buffer.concat(chunks);
 }
 
-async function json(req) {
-  try { return decode(await body(req)); }
+async function json(req, limit) {
+  try { return decode(await body(req, limit)); }
   catch (error) {
     if (error.status) throw error;
     fail(400, 'Dados inválidos.');
@@ -118,6 +135,7 @@ export async function createApp({ directory = resolve('data'), clock = Date.now,
   const db = new DatabaseSync(join(directory, 'provas.sqlite'));
   db.exec(`
     PRAGMA journal_mode=WAL;
+    PRAGMA busy_timeout=5000;
     CREATE TABLE IF NOT EXISTS exams (
       id TEXT PRIMARY KEY, owner TEXT NOT NULL, identity TEXT NOT NULL, meta TEXT NOT NULL,
       status TEXT NOT NULL, booklet BLOB NOT NULL, answer_key BLOB NOT NULL, booklet_hash TEXT NOT NULL,
@@ -136,36 +154,21 @@ export async function createApp({ directory = resolve('data'), clock = Date.now,
     try { await seedCatalog(db, catalogDirectory); }
     catch (error) { db.close(); throw error; }
   }
+  migrateAttempts(db);
   const auth = createAuth(db, clock);
+  const profiles = createProfileRanking(db, { clock });
+  const revision = createRevision(db, { clock });
   const getExam = (id, owner) => {
-    const exam = db.prepare(`SELECT id,owner,meta,status,page_count,essay_page,questions,length(booklet) AS has_booklet
+    const exam = db.prepare(`SELECT id,owner,meta,status,page_count,essay_page,questions,key_hash,length(booklet) AS has_booklet
       FROM exams WHERE id=? AND owner IN (?,?)`).get(id, owner, officialOwner);
     if (!exam) fail(404, 'Prova indisponível.');
     exam.meta = decode(exam.meta);
+    exam.meta.format ??= exam.meta.essay ? 'mixed' : 'objective';
+    exam.meta.keyVersion = keyVersion(decode(exam.questions), exam.key_hash);
     return exam;
   };
-  const getAttempt = (id, owner) => {
-    let attempt = db.prepare('SELECT * FROM attempts WHERE id=? AND owner=?').get(id, owner);
-    if (!attempt) fail(404, 'Tentativa indisponível.');
-    if (attempt.finished === null && attempt.deadline <= clock()) {
-      db.prepare('UPDATE attempts SET finished=deadline WHERE id=? AND finished IS NULL').run(id);
-      attempt.finished = attempt.deadline;
-    }
-    return attempt;
-  };
-  const questions = (exam, attempt) => decode(exam.questions).filter(q => !q.language || q.language === attempt.language);
-  function attemptView(attempt, exam) {
-    const rows = questions(exam, attempt);
-    const answers = decode(attempt.answers);
-    return {
-      id: attempt.id, exam: publicExam(exam), language: attempt.language, started: attempt.started,
-      deadline: attempt.deadline, finished: attempt.finished, now: clock(), answers,
-      marked: decode(attempt.marked), essay: attempt.essay, current: attempt.current, revision: attempt.revision,
-      questions: rows.map(({ key, ...question }) => question),
-      result: attempt.finished === null ? null : report(rows, answers)
-    };
-  }
-
+  const attempts = createAttempts(db, { clock, getExam, publicExam, profiles, revision });
+  attempts.backfill();
   async function importExam(req, owner) {
     if (!req.headers['content-type']?.startsWith('multipart/form-data;')) fail(400, 'Envie o formulário com os dois PDFs.');
     let form;
@@ -219,10 +222,17 @@ export async function createApp({ directory = resolve('data'), clock = Date.now,
     }
   }
 
-  async function routes(req, res, identity, path) {
+  async function routes(req, res, identity, url) {
+    const { pathname: path, searchParams } = url;
     const send = value => { res.setHeader('Content-Type', 'application/json; charset=utf-8'); res.end(encode(value)); };
     const method = req.method;
     const { owner, account } = identity;
+    if (method === 'GET' && path === '/api/auth/recovery') return send(auth.recoveryStatus(identity));
+    if (method === 'POST' && path === '/api/auth/recovery/code') return send(await auth.recoveryCode(req, identity, await json(req)));
+    if (method === 'POST' && path === '/api/auth/recovery/reset') {
+      if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? '')) fail(415, 'Envie os dados como JSON.');
+      return send(await auth.resetPassword(req, res, identity, await json(req)));
+    }
     if (method === 'GET' && path === '/api/auth/session') return send({ user: publicUser(account) });
     if (method === 'POST' && path === '/api/auth/logout') return send(auth.logOut(req, res, identity));
     if (method === 'POST' && ['/api/auth/register', '/api/auth/login'].includes(path)) {
@@ -232,17 +242,20 @@ export async function createApp({ directory = resolve('data'), clock = Date.now,
     if (method === 'GET' && path === '/api/catalog') {
       const exams = db.prepare(`SELECT id,owner,meta,status,page_count,essay_page,length(booklet) AS has_booklet
         FROM exams WHERE owner IN (?,?) ORDER BY rowid DESC`).all(owner, officialOwner)
-        .map(exam => publicExam({ ...exam, meta: decode(exam.meta) }));
-      const attempts = db.prepare('SELECT id,exam_id FROM attempts WHERE owner=? ORDER BY started DESC').all(owner)
-        .map(({ id, exam_id }) => {
-          const attempt = getAttempt(id, owner);
-          const exam = getExam(exam_id, owner);
-          const result = attempt.finished === null ? null : report(questions(exam, attempt), decode(attempt.answers));
-          return { id, exam: publicExam(exam), started: attempt.started, finished: attempt.finished,
-            answered: Object.keys(decode(attempt.answers)).length,
-            result: result && { overall: result.overall, areas: result.areas } };
+        .map(exam => {
+          const meta = decode(exam.meta);
+          return publicExam({ ...exam, meta: { ...meta, format: meta.format ?? (meta.essay ? 'mixed' : 'objective') } });
         });
-      return send({ exams, attempts, institutions, user: publicUser(account) });
+      return send({ exams, attempts: attempts.list(owner), institutions, user: publicUser(account) });
+    }
+    if (path === '/api/revision' || path.startsWith('/api/revision/')) {
+      const input = method === 'GET' ? undefined : await json(req);
+      if (method !== 'GET') auth.assertCurrentGuest(owner);
+      return send(await revision.route({ method, path, owner, input, searchParams }));
+    }
+    if (path.startsWith('/api/profile') || path.startsWith('/api/ranking')) {
+      attempts.sweep();
+      if (await profiles.handle({ method, path, searchParams, owner, account, authorization: req.headers.authorization, readJson: () => json(req), send })) return;
     }
     if (method === 'POST' && path === '/api/import') return send(await importExam(req, owner));
     const examMatch = path.match(/^\/api\/exams\/([\w-]+)\/(review|start|booklet|key|page\/\d+)$/);
@@ -312,44 +325,30 @@ export async function createApp({ directory = resolve('data'), clock = Date.now,
         return res.end(bytes);
       }
       if (method === 'POST' && action === 'start' && exam.status === 'published') {
-        const { language } = await json(req);
+        const input = await json(req);
         auth.assertCurrentGuest(owner);
-        const needsLanguage = exam.meta.institution === 'Inep' && exam.meta.day === 1;
-        if (needsLanguage && !['en', 'es'].includes(language)) fail(400, 'Escolha inglês ou espanhol.');
-        const id = randomUUID();
-        const started = clock();
-        db.prepare('INSERT INTO attempts(id,owner,exam_id,language,started,deadline) VALUES(?,?,?,?,?,?)')
-          .run(id, owner, exam.id, needsLanguage ? language : '', started, started + exam.meta.duration * 60_000);
-        return send(attemptView(getAttempt(id, owner), exam));
+        return send(attempts.start(exam, owner, input));
       }
     }
-    const attemptMatch = path.match(/^\/api\/attempts\/([\w-]+)(\/finish)?$/);
+    const attemptMatch = path.match(/^\/api\/attempts\/([\w-]+)(?:\/(finish|pause|resume|check|self-assessment|key))?$/);
     if (attemptMatch) {
-      const id = attemptMatch[1];
-      let input;
-      if (method === 'PATCH' || method === 'POST') {
-        input = await json(req);
-        if (!input || typeof input !== 'object') fail(400, 'Dados da tentativa inválidos.');
+      const [, id, action] = attemptMatch;
+      if (method === 'GET' && !action) {
+        const { attempt, exam } = attempts.load(id, owner);
+        return send(attempts.view(attempt, exam));
       }
-      let attempt = getAttempt(id, owner);
-      const exam = getExam(attempt.exam_id, owner);
-      if (method === 'GET' && !attemptMatch[2]) return send(attemptView(attempt, exam));
-      if ((method === 'PATCH' && !attemptMatch[2]) || (method === 'POST' && attemptMatch[2])) {
-        if (attempt.finished !== null) return send(attemptView(attempt, exam));
-        if (input.revision !== attempt.revision) fail(409, 'A tentativa foi atualizada em outra aba. Recarregue para continuar.');
-        const ids = new Set(questions(exam, attempt).map(q => q.id));
-        if (!input.answers || Array.isArray(input.answers) || typeof input.answers !== 'object' ||
-            !Object.entries(input.answers).every(([key, value]) => ids.has(key) && typeof value === 'string' && value.length === 1 && (exam.meta.alternatives || 'ABCDE').includes(value)) ||
-            !Array.isArray(input.marked) || !input.marked.every(key => ids.has(key)) ||
-            typeof input.essay !== 'string' || input.essay.length > 30000 ||
-            !(ids.has(input.current) || input.current === '' || (exam.meta.essay && input.current === 'essay'))) {
-          fail(400, 'Dados da tentativa inválidos.');
-        }
-        db.prepare('UPDATE attempts SET answers=?,marked=?,essay=?,current=?,revision=revision+1,finished=? WHERE id=?')
-          .run(encode(input.answers), encode([...new Set(input.marked)]), exam.meta.essay ? input.essay : '',
-            input.current, method === 'POST' ? clock() : null, id);
-        attempt = getAttempt(id, owner);
-        return send(attemptView(attempt, exam));
+      if (method === 'GET' && action === 'key') {
+        const { attempt, exam } = attempts.load(id, owner);
+        if (attempt.finished === null) fail(404, 'Gabarito indisponível antes da entrega.');
+        const { answer_key } = db.prepare('SELECT answer_key FROM exams WHERE id=?').get(exam.id);
+        if (!answer_key.length) fail(404, 'Gabarito indisponível.');
+        res.setHeader('Content-Type', 'application/pdf');
+        return res.end(answer_key);
+      }
+      if ((method === 'PATCH' && !action) || (method === 'POST' && action && action !== 'key')) {
+        const input = await json(req, 4 * 1024 * 1024);
+        auth.assertCurrentGuest(owner);
+        return send(attempts.write(id, owner, action ?? 'save', input));
       }
     }
     if (method === 'GET' && ['/', '/index.html'].includes(path)) {
@@ -377,7 +376,7 @@ export async function createApp({ directory = resolve('data'), clock = Date.now,
           fail(403, 'Origem inválida.');
         }
       }
-      await routes(req, res, auth.requestIdentity(req, res), new URL(req.url, 'http://localhost').pathname);
+      await routes(req, res, auth.requestIdentity(req, res), new URL(req.url, 'http://localhost'));
     } catch (error) {
       if (!error.status) console.error(error);
       res.statusCode = error.status || 500;
@@ -386,6 +385,16 @@ export async function createApp({ directory = resolve('data'), clock = Date.now,
       res.end(encode({ error: error.status ? error.message : 'Ocorreu um erro ao processar a solicitação.' }));
     }
   });
-  server.on('close', () => db.close());
+  const sweep = setInterval(() => {
+    try {
+      attempts.sweep();
+      revision.sweep();
+    } catch (error) { console.error(error); }
+  }, 1000);
+  sweep.unref();
+  server.on('close', () => {
+    clearInterval(sweep);
+    db.close();
+  });
   return server;
 }

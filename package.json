@@ -3,6 +3,13 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=24" },
-  "scripts": { "start": "node index.js", "test": "node --test test/*.test.js" }
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node index.js",
+    "test": "node --test test/*.test.js",
+    "build": "node --check index.js && node --check server.js && node --check public/app.js && npm run catalog:validate",
+    "catalog:validate": "node scripts/validate-catalog.js"
+  }
 }

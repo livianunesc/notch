@@ -1,51 +1,74 @@
 # Notch
 
-Simulados do ENEM com cadernos oficiais, tempo de prova e correção objetiva pelo gabarito do Inep.
+Caderno de treino para ENEM, FUVEST, Unicamp e Unesp. Comece pelo catálogo ou importe uma prova em **Provas próprias**.
 
-## Interface
+![Painel da Notch com escolha de tempo, provas das quatro bancas e acesso à revisão](docs/notch-inicio.webp)
 
-![Tela inicial da Notch com o mascote estrela, painel de progresso e seleção de prova](docs/notch-inicio.webp)
-
-[Ver tela de cadastro](docs/notch-cadastro.webp) · [Ver login no celular](docs/notch-login-mobile.webp)
+[Celular de 360 px](docs/notch-celular.webp) · [Caderno de revisão](docs/notch-revisao.webp) · [Resultado e selo](docs/notch-resultado.webp)
 
 ## Executar
 
-Abra a pasta do projeto no VS Code. No terminal dessa pasta, com Node.js 24 ou superior, execute:
+Abra a pasta que contém `index.js` no VS Code. Com Node.js 24 ou superior, execute o comando no terminal.
 
 ```sh
 npm start
 ```
 
-O comando inicia o servidor pelo `index.js`. Abra `http://localhost:3000/index.html` no navegador e mantenha o terminal aberto. Na tela inicial, selecione o ano e o dia da prova. No primeiro dia, escolha inglês ou espanhol para iniciar.
+No PowerShell, você também pode executar `node .\index.js`. Abra `http://localhost:3000/index.html` e mantenha o terminal aberto. As provas do catálogo, o SQLite e as fontes da interface funcionam localmente. O Poppler é necessário para importar PDFs próprios e executar a suíte completa.
 
-Os cadernos, gabaritos e imagens das questões acompanham o repositório. Ao iniciar, o servidor cadastra as provas automaticamente no SQLite. As provas prontas funcionam sem download adicional ou instalação de dependências npm.
+`PORT` define a porta, `HOST` o endereço de escuta e `PROVA_DATA_DIR` a pasta do SQLite. O padrão para os dados é `data/`. Contas, histórico, revisão e classificação são compartilhados entre navegadores que acessam a mesma instalação.
 
-O servidor usa a porta 3000 por padrão e mantém os dados em `data/`. Use `PORT` para alterar a porta ou `PROVA_DATA_DIR` para escolher outro diretório de dados. As tentativas de visitante ficam ligadas ao navegador e ao endereço usado.
+## Acervo disponível
 
-## Conta e progresso
-
-Use **Criar conta** para cadastrar nome, e-mail e senha. O cadastro leva o histórico de visitante deste navegador para a nova conta. Para retomar esses simulados em outro navegador, entre na mesma instalação da Notch com seu e-mail e senha. O catálogo oficial também está disponível para visitantes.
-
-O perfil e as tentativas ficam no SQLite desta instalação. As senhas são armazenadas como hashes com salt, e cada navegador recebe sua própria sessão.
-
-## Provas disponíveis
-
-| Edição | Primeiro dia | Segundo dia |
+| Banca | Sessões objetivas ou mistas | Sessões discursivas |
 | --- | --- | --- |
-| 2024 | Caderno 1 azul · 5h30 | Caderno 7 azul · 5h |
-| 2023 | Caderno 1 azul · 5h30 | Caderno 7 azul · 5h |
-| 2022 | Caderno 1 azul · 5h30 | Caderno 7 azul · 5h |
+| ENEM | 2022, 2023 e 2024, os dois dias | Redação incluída no 1º dia |
+| FUVEST | 2022 a 2025, 1ª fase | Cadernos por carreira ainda pendentes |
+| Unicamp | 2022 a 2025, 1ª fase | 2022 a 2025, 2ª fase, dia 2 de Exatas |
+| Unesp | 2022 a 2026, 1ª fase | 2024 e 2025, 2ª fase, dia 1. 2026, 2ª fase, dia 2 com redação |
 
-Cada dia tem 90 questões. O primeiro também inclui a proposta de redação e um editor de texto. O resultado mostra acertos objetivos e questões anuladas. O cálculo da nota oficial pela TRI e a correção da redação ficam fora desse resultado.
+São 26 sessões no total. Todas as 15 sessões objetivas ou mistas solicitadas para 2022–2024 estão disponíveis. As sessões discursivas salvam as respostas e a autoavaliação. A Notch calcula acertos objetivos e mostra a redação sem nota.
 
-Os cadernos são da aplicação regular. Os links do Inep, a proveniência das cópias locais e a conferência dos gabaritos estão em [catalog/SOURCES.md](catalog/SOURCES.md).
+Os cadernos e gabaritos foram conferidos com as cópias disponíveis. A consulta direta a parte dos acervos retornou HTTP 403 no ambiente de desenvolvimento. Os relatórios por banca indicam as fontes, os dias de segunda fase ausentes e a cobertura de critérios oficiais ou de retificações posteriores. [ENEM](catalog/SOURCES.md) · [FUVEST e Unicamp](catalog/FUVEST-COMVEST.md) · [Unesp](catalog/VUNESP.md)
 
-## Provas próprias e testes
+## Rotas e dados
 
-O link **Provas próprias**, no rodapé, abre a área de importação de outros cadernos. Para usar essa função ou executar todos os testes, instale o Poppler e deixe `pdftotext` e `pdftoppm` no PATH. No Ubuntu e Debian, use o pacote `poppler-utils`.
+| Rota no navegador | Fluxo |
+| --- | --- |
+| `#inicio`, `#catalogo` | Próxima sessão, banca, filtros e retomada de prova |
+| `#preparar/:sessão`, `#prova/:tentativa` | Simulado cronometrado, treino livre e resultado |
+| `#revisao`, `#revisao/:sessão` | Cadernos, seleção de erros e sessões de foco |
+| `#perfil`, `#historico`, `#ranking` | Meta, recordes, evolução e classificação compartilhada |
+| `#cadastro`, `#entrar`, `#recuperacao` | Conta, preferências e recuperação por código de uso único |
+| `#minhas-provas` | Importação e conferência de cadernos particulares |
+
+O servidor encerra o simulado no prazo com as respostas recebidas. Se a conexão cair durante a prova, o navegador guarda as alterações como rascunho. Ao voltar antes do prazo, o app sincroniza o rascunho e pede uma escolha quando a mesma resposta mudou em outro lugar. Depois do prazo, o rascunho pode ser baixado separadamente.
+
+O cadastro oferece a opção de transferir o histórico do visitante para a conta. Em **Perfil → Segurança**, gere um código de recuperação com a senha atual e guarde-o. A recuperação opera por código. E-mails, respostas e redações são privados. As regras e a pontuação ficam em **Ranking → Como pontuamos**.
+
+## Importar, verificar e atualizar
+
+- **Provas próprias** recebe caderno e gabarito em PDF. Confira as páginas e as respostas antes de publicar no seu acervo.
+- Para atualizar os manifestos compartilhados, siga os comandos e os formatos registrados nos relatórios de cada banca. Os geradores usam Python, PyMuPDF e Poppler. `scripts/render-catalog.py` usa também Pillow.
+- Execute `npm run catalog:validate` para validar número de itens, gabarito, arquivos locais e imagens referenciadas. O servidor cadastra os manifestos no primeiro início. Reiniciar reaproveita os mesmos identificadores.
+- Quando uma edição receber gabarito retificado, atualize a mesma sessão no manifesto e publique os arquivos verificados. No próximo início, o servidor registra a versão e recalcula resultados e ranking sem descartar respostas.
+- A taxonomia editorial de Ciências da Natureza para o ENEM 2024, dia 2, pode ser ampliada em `catalog/subjects.json`. Os outros cadernos usam a área disponível quando a disciplina ainda não foi conferida. Inglês e Espanhol ficam em cadernos distintos.
+
+### Migração do SQLite
+
+Pare o servidor e copie a pasta de dados antes de atualizar. A nova versão adiciona as tabelas necessárias ao iniciar. O teste em uma cópia da revisão `f79ff2f` conservou conta, sessão, respostas e resultado. Dois inícios consecutivos mantiveram a mesma quantidade de provas e entregas.
+
+Para voltar à versão anterior, aponte `PROVA_DATA_DIR` para a cópia criada antes da atualização e inicie a versão correspondente.
+
+### Moderação opcional
+
+A remoção de conteúdo público fica disponível quando o operador configura `NOTCH_MODERATION_TOKEN`. Use `POST /api/profiles/:handle/moderate` com o token no cabeçalho `Authorization: Bearer …` e um JSON com `fields` e `reason`. Os campos aceitos são `nickname`, `bio`, `goal` e `records`. A razão, a data e os campos removidos ficam no histórico de moderação.
+
+## Verificação
 
 ```sh
+npm run build
 npm test
 ```
 
-Os testes cobrem cadastro, login, saída, privacidade das tentativas, catálogo oficial, importação de PDFs, anulações e cronômetro.
+O build confere os manifestos e as páginas do catálogo. A suíte cobre correção, anulações, limite do destaque, concorrência de entrega, prazo sem navegador aberto, contas, privacidade, recuperação, revisões, retificações e ranking. As capturas foram obtidas em Chromium com o banco em um diretório de teste.

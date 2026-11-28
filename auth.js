@@ -26,20 +26,29 @@ function setCookie(req, res, name, value, maxAge) {
   res.setHeader('Set-Cookie', [...otherCookies, name + '=' + value + attributes]);
 }
 
-function credentials(input, register) {
-  const email = typeof input?.email === 'string' ? input.email.trim().toLowerCase() : '';
-  const password = input?.password;
-  const name = typeof input?.name === 'string' ? input.name.trim() : '';
+function validateEmail(input) {
+  const email = typeof input === 'string' ? input.trim().toLowerCase() : '';
   if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     fail(400, 'Informe um e-mail válido.');
   }
+  return email;
+}
+
+function validatePassword(password, changing) {
   if (typeof password !== 'string' || !password || Buffer.byteLength(password) > 256) {
     fail(400, 'Informe uma senha de até 256 bytes.');
   }
+  if (changing && [...password].length < 8) fail(400, 'Escolha uma senha com pelo menos 8 caracteres.');
+  return password;
+}
+
+function credentials(input, register) {
+  const email = validateEmail(input?.email);
+  const password = validatePassword(input?.password, register);
+  const name = typeof input?.name === 'string' ? input.name.trim() : '';
   if (register && (name.length < 2 || name.length > 80 || /[\u0000-\u001f\u007f]/.test(name))) {
     fail(400, 'Informe um nome com 2 a 80 caracteres.');
   }
-  if (register && [...password].length < 8) fail(400, 'Escolha uma senha com pelo menos 8 caracteres.');
   return { email, password, name };
 }
 
@@ -60,6 +69,10 @@ export function createAuth(db, clock) {
     );
     CREATE INDEX IF NOT EXISTS auth_sessions_expires ON auth_sessions(expires);
     CREATE TABLE IF NOT EXISTS auth_claimed_guests (id TEXT PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS auth_recovery_codes (
+      user_id TEXT PRIMARY KEY REFERENCES auth_users(id) ON DELETE CASCADE,
+      code_hash TEXT NOT NULL
+    );
   `);
   const claimed = db.prepare('SELECT 1 FROM auth_claimed_guests WHERE id=?');
   const claim = db.prepare('INSERT INTO auth_claimed_guests(id) VALUES(?) ON CONFLICT DO NOTHING');
@@ -70,6 +83,12 @@ export function createAuth(db, clock) {
   const removeSession = db.prepare('DELETE FROM auth_sessions WHERE token_hash=?');
   const removeExpired = db.prepare('DELETE FROM auth_sessions WHERE expires<=?');
   const insertSession = db.prepare('INSERT INTO auth_sessions(token_hash,user_id,expires) VALUES(?,?,?)');
+  const revokeAccountSessions = db.prepare('DELETE FROM auth_sessions WHERE user_id=?');
+  const findRecovery = db.prepare('SELECT code_hash FROM auth_recovery_codes WHERE user_id=?');
+  const storeRecovery = db.prepare(`INSERT INTO auth_recovery_codes(user_id,code_hash) VALUES(?,?)
+    ON CONFLICT(user_id) DO UPDATE SET code_hash=excluded.code_hash`);
+  const consumeRecovery = db.prepare('DELETE FROM auth_recovery_codes WHERE user_id=? AND code_hash=?');
+  const updatePassword = db.prepare('UPDATE auth_users SET salt=?,password_hash=? WHERE id=?');
   const moveExams = db.prepare('UPDATE exams SET owner=? WHERE owner=?');
   const moveAttempts = db.prepare('UPDATE attempts SET owner=? WHERE owner=?');
   const dummySalt = randomBytes(16);
@@ -77,14 +96,14 @@ export function createAuth(db, clock) {
   const limits = new Map();
   let nextCleanup = 0;
 
-  function limit(address, email, register) {
+  function limit(address, email, action) {
     const now = clock();
     if (now >= nextCleanup) {
       for (const [key, entry] of limits) if (entry.ends <= now) limits.delete(key);
       nextCleanup = now + 60_000;
     }
-    const keyPrefix = register ? 'register:' : 'login:';
-    const checks = [['ip:' + address, register ? 12 : 50], ['email:' + digest(email), register ? 5 : 10]];
+    const keyPrefix = action + ':';
+    const checks = [['ip:' + address, action === 'login' ? 50 : 12], ['email:' + digest(email), action === 'login' ? 10 : 5]];
     const entries = checks.map(([key, max]) => {
       const current = limits.get(keyPrefix + key);
       if (current && current.ends > now && current.count >= max) {
@@ -123,7 +142,10 @@ export function createAuth(db, clock) {
   async function signIn(req, res, identity, input, register) {
     if (register && identity.account) fail(409, 'Saia da conta atual antes de criar outra.');
     const { email, password, name } = credentials(input, register);
-    limit(req.socket.remoteAddress ?? 'local', email, register);
+    if (register && 'claimGuest' in input && typeof input.claimGuest !== 'boolean') {
+      fail(400, 'Confirme se deseja vincular as tentativas de visitante.');
+    }
+    limit(req.socket.remoteAddress ?? 'local', email, register ? 'register' : 'login');
     const existing = register ? null : findAccount.get(email);
     const salt = register ? randomBytes(16) : existing?.salt ?? dummySalt;
     const passwordHash = await derive(password, salt, hashSize, scryptOptions);
@@ -133,6 +155,7 @@ export function createAuth(db, clock) {
     const account = existing ?? { id: 'account:' + randomUUID(), email, name };
     const token = randomBytes(32).toString('base64url');
     const now = clock();
+    const claimGuest = register && input.claimGuest !== false;
 
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -140,6 +163,11 @@ export function createAuth(db, clock) {
         if (!insertAccount.run(account.id, name, email, salt, passwordHash).changes) {
           fail(409, 'Já existe uma conta com este e-mail.');
         }
+      } else {
+        const current = findAccount.get(email);
+        if (!current || !timingSafeEqual(current.password_hash, passwordHash)) fail(401, 'E-mail ou senha incorretos.');
+      }
+      if (claimGuest) {
         if (!claim.run(identity.guest).changes) {
           fail(409, 'A sessão mudou. Atualize a página e tente novamente.');
         }
@@ -155,10 +183,56 @@ export function createAuth(db, clock) {
       throw error;
     }
 
-    if (register) setCookie(req, res, 'prova', randomUUID(), 365 * 24 * 60 * 60);
+    if (claimGuest) setCookie(req, res, 'prova', randomUUID(), 365 * 24 * 60 * 60);
     setCookie(req, res, 'notch_session', token, sessionSeconds);
     return { user: publicUser(account) };
   }
 
-  return { requestIdentity, assertCurrentGuest, logOut, signIn };
+  function recoveryStatus(identity) {
+    return { configured: Boolean(identity.account && findRecovery.get(identity.account.id)) };
+  }
+
+  async function recoveryCode(req, identity, input) {
+    if (!identity.account) fail(401, 'Entre na sua conta para gerar um código de recuperação.');
+    const password = validatePassword(input?.password, false);
+    limit(req.socket.remoteAddress ?? 'local', identity.account.email, 'recovery-code');
+    const account = findAccount.get(identity.account.email);
+    const passwordHash = await derive(password, account.salt, hashSize, scryptOptions);
+    if (!timingSafeEqual(passwordHash, account.password_hash)) fail(401, 'Senha incorreta.');
+    if (!findSession.get(identity.session, clock())) fail(401, 'Sua sessão expirou. Entre novamente.');
+    const code = randomBytes(16).toString('hex');
+    storeRecovery.run(account.id, digest(code));
+    return { code: code.toUpperCase().match(/.{4}/g).join('-') };
+  }
+
+  async function resetPassword(req, res, identity, input) {
+    const email = validateEmail(input?.email);
+    const password = validatePassword(input?.password, true);
+    const code = typeof input?.code === 'string' ? input.code.trim().toLowerCase().replaceAll('-', '') : '';
+    if (identity.account && identity.account.email !== email) fail(409, 'Saia da conta atual antes de recuperar outra.');
+    limit(req.socket.remoteAddress ?? 'local', email, 'recovery-reset');
+    const account = findAccount.get(email);
+    const current = account && findRecovery.get(account.id);
+    const codeHash = digest(/^[a-f\d]{32}$/.test(code) ? code : '');
+    const expected = current?.code_hash ?? dummyHash.toString('hex').slice(0, 64);
+    if (!timingSafeEqual(Buffer.from(codeHash, 'hex'), Buffer.from(expected, 'hex')) || !current) {
+      fail(401, 'E-mail ou código de recuperação inválido.');
+    }
+    const salt = randomBytes(16);
+    const passwordHash = await derive(password, salt, hashSize, scryptOptions);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (!consumeRecovery.run(account.id, codeHash).changes) fail(401, 'E-mail ou código de recuperação inválido.');
+      updatePassword.run(salt, passwordHash, account.id);
+      revokeAccountSessions.run(account.id);
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+    setCookie(req, res, 'notch_session', '', 0);
+    return { user: null };
+  }
+
+  return { requestIdentity, assertCurrentGuest, logOut, signIn, recoveryStatus, recoveryCode, resetPassword };
 }

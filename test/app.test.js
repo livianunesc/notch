@@ -13,8 +13,8 @@ const examPlan = expectedQuestions({ institution: 'Inep', day: 1 });
 test('quadro da sala avança em 30 minutos e pula marcos antigos', () => {
   const deadline = 330 * 60_000;
   assert.equal(clockState(0, deadline, 29 * 60_000).message, '');
-  assert.equal(clockState(0, deadline, 30 * 60_000).message, 'Já passaram 30 minutos. Faltam 5 horas.');
-  assert.equal(clockState(0, deadline, 128 * 60_000).message, 'Já passaram 2 horas. Faltam 3 horas e 30 minutos.');
+  assert.equal(clockState(0, deadline, 30 * 60_000).message, 'Restam 5 horas');
+  assert.equal(clockState(0, deadline, 128 * 60_000).message, 'Restam 3 horas e 30 minutos');
   assert.equal(clockState(0, deadline, deadline + 1).display, '00:00:00');
 });
 
@@ -139,12 +139,12 @@ test('catálogo oficial compartilhado permite simular imediatamente e protege as
     const catalog = await catalogResponse.json();
     assert.equal(catalog.attempts.length, 0);
     for (const year of [2022, 2023, 2024]) {
-      const days = catalog.exams.filter(exam => exam.meta.year === year).map(exam => exam.meta.day).sort();
+      const days = catalog.exams.filter(exam => exam.meta.institution === 'Inep' && exam.meta.year === year).map(exam => exam.meta.day).sort();
       assert.deepEqual(days, [1, 2]);
     }
     assert.ok(catalog.exams.every(exam => exam.official && exam.status === 'published' && exam.documentAvailable));
-    const first = catalog.exams.find(item => item.meta.year === 2024 && item.meta.day === 1);
-    const second = catalog.exams.find(item => item.meta.year === 2024 && item.meta.day === 2);
+    const first = catalog.exams.find(item => item.meta.institution === 'Inep' && item.meta.year === 2024 && item.meta.day === 1);
+    const second = catalog.exams.find(item => item.meta.institution === 'Inep' && item.meta.year === 2024 && item.meta.day === 2);
     const start = (exam, language) => fetch(base + '/api/exams/' + exam.id + '/start', {
       method: 'POST',
       headers: { cookie, 'Content-Type': 'application/json' },
