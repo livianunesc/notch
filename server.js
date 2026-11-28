@@ -8,8 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { institutions, extractPdf, extractLayout, questionLayout, suggestQuestions, validateReview, report } from './exam.js';
-
 import { officialOwner, seedCatalog } from './catalog.js';
+import { createAuth, publicUser } from './auth.js';
 
 const run = promisify(execFile);
 const publicDir = fileURLToPath(new URL('./public/', import.meta.url));
@@ -19,7 +19,7 @@ const staticTypes = {
   '/app.js': 'text/javascript; charset=utf-8',
   '/clock.js': 'text/javascript; charset=utf-8',
   '/style.css': 'text/css; charset=utf-8',
-  '/estudante.webp': 'image/webp'
+  '/mascote.webp': 'image/webp'
 };
 const encode = JSON.stringify;
 const decode = JSON.parse;
@@ -136,6 +136,7 @@ export async function createApp({ directory = resolve('data'), clock = Date.now,
     try { await seedCatalog(db, catalogDirectory); }
     catch (error) { db.close(); throw error; }
   }
+  const auth = createAuth(db, clock);
   const getExam = (id, owner) => {
     const exam = db.prepare(`SELECT id,owner,meta,status,page_count,essay_page,questions,length(booklet) AS has_booklet
       FROM exams WHERE id=? AND owner IN (?,?)`).get(id, owner, officialOwner);
@@ -206,6 +207,7 @@ export async function createApp({ directory = resolve('data'), clock = Date.now,
       checkPrintedVersion(meta, pages, keyPages);
       const suggestion = suggestQuestions(meta, pages, keyPages);
       const id = randomUUID();
+      auth.assertCurrentGuest(owner);
       db.prepare(`INSERT INTO exams VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(owner, identity) DO NOTHING`).run(id, owner, identity, encode(meta), booklet, key,
           bookletHash, keyHash, pages.length, suggestion.essayPage || null, encode(suggestion.rows));
@@ -217,9 +219,16 @@ export async function createApp({ directory = resolve('data'), clock = Date.now,
     }
   }
 
-  async function routes(req, res, owner, path) {
+  async function routes(req, res, identity, path) {
     const send = value => { res.setHeader('Content-Type', 'application/json; charset=utf-8'); res.end(encode(value)); };
     const method = req.method;
+    const { owner, account } = identity;
+    if (method === 'GET' && path === '/api/auth/session') return send({ user: publicUser(account) });
+    if (method === 'POST' && path === '/api/auth/logout') return send(auth.logOut(req, res, identity));
+    if (method === 'POST' && ['/api/auth/register', '/api/auth/login'].includes(path)) {
+      if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? '')) fail(415, 'Envie os dados como JSON.');
+      return send(await auth.signIn(req, res, identity, await json(req), path === '/api/auth/register'));
+    }
     if (method === 'GET' && path === '/api/catalog') {
       const exams = db.prepare(`SELECT id,owner,meta,status,page_count,essay_page,length(booklet) AS has_booklet
         FROM exams WHERE owner IN (?,?) ORDER BY rowid DESC`).all(owner, officialOwner)
@@ -233,7 +242,7 @@ export async function createApp({ directory = resolve('data'), clock = Date.now,
             answered: Object.keys(decode(attempt.answers)).length,
             result: result && { overall: result.overall, areas: result.areas } };
         });
-      return send({ exams, attempts, institutions });
+      return send({ exams, attempts, institutions, user: publicUser(account) });
     }
     if (method === 'POST' && path === '/api/import') return send(await importExam(req, owner));
     const examMatch = path.match(/^\/api\/exams\/([\w-]+)\/(review|start|booklet|key|page\/\d+)$/);
@@ -257,6 +266,7 @@ export async function createApp({ directory = resolve('data'), clock = Date.now,
             questionLayout(layout[page - 1], rows, exam.meta.alternatives)));
           review.rows = review.rows.map(row => ({ ...row, ...regions[row.id] }));
         } finally { await rm(temporary, { recursive: true, force: true }); }
+        auth.assertCurrentGuest(owner);
         db.prepare(`UPDATE exams SET status='published', questions=?, essay_page=? WHERE id=? AND status='draft'`)
           .run(encode(review.rows), review.essayPage, exam.id);
         return send(publicExam(getExam(exam.id, owner)));
@@ -303,6 +313,7 @@ export async function createApp({ directory = resolve('data'), clock = Date.now,
       }
       if (method === 'POST' && action === 'start' && exam.status === 'published') {
         const { language } = await json(req);
+        auth.assertCurrentGuest(owner);
         const needsLanguage = exam.meta.institution === 'Inep' && exam.meta.day === 1;
         if (needsLanguage && !['en', 'es'].includes(language)) fail(400, 'Escolha inglês ou espanhol.');
         const id = randomUUID();
@@ -357,18 +368,20 @@ export async function createApp({ directory = resolve('data'), clock = Date.now,
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'same-origin');
     res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
-    let owner = req.headers.cookie?.match(/(?:^|;\s*)prova=([\da-f-]{36})(?:;|$)/)?.[1];
-    if (!owner) {
-      owner = randomUUID();
-      const secure = req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https';
-      res.setHeader('Set-Cookie', 'prova=' + owner + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000' + (secure ? '; Secure' : ''));
-    }
     try {
-      if (!['GET', 'HEAD'].includes(req.method) && req.headers['sec-fetch-site'] === 'cross-site') fail(403, 'Origem inválida.');
-      await routes(req, res, owner, new URL(req.url, 'http://localhost').pathname);
+      if (!['GET', 'HEAD'].includes(req.method)) {
+        const fetchSite = req.headers['sec-fetch-site'];
+        const origin = req.headers.origin;
+        if (fetchSite === 'same-site' || fetchSite === 'cross-site' ||
+            (!fetchSite && origin && !['http://', 'https://'].some(protocol => origin === protocol + req.headers.host))) {
+          fail(403, 'Origem inválida.');
+        }
+      }
+      await routes(req, res, auth.requestIdentity(req, res), new URL(req.url, 'http://localhost').pathname);
     } catch (error) {
       if (!error.status) console.error(error);
       res.statusCode = error.status || 500;
+      if (error.retryAfter) res.setHeader('Retry-After', error.retryAfter);
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.end(encode({ error: error.status ? error.message : 'Ocorreu um erro ao processar a solicitação.' }));
     }

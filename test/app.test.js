@@ -34,7 +34,7 @@ test('importação de PDF, versão, isolamento, persistência, entrega e prazo',
     const homepage = await fetch(base);
     assert.equal(homepage.status, 200);
     const html = await homepage.text();
-    assert.match(html, /Prova em Ponto/);
+    assert.match(html, /Notch/);
     const index = await fetch(base + '/index.html');
     assert.equal(index.status, 200);
     assert.match(index.headers.get('content-type'), /^text\/html/);

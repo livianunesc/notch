@@ -1,6 +1,12 @@
-# Prova em Ponto
+# Notch
 
 Simulados do ENEM com cadernos oficiais, tempo de prova e correção objetiva pelo gabarito do Inep.
+
+## Interface
+
+![Tela inicial da Notch com o mascote estrela, painel de progresso e seleção de prova](docs/notch-inicio.webp)
+
+[Ver tela de cadastro](docs/notch-cadastro.webp) · [Ver login no celular](docs/notch-login-mobile.webp)
 
 ## Executar
 
@@ -14,7 +20,13 @@ O comando inicia o servidor pelo `index.js`. Abra `http://localhost:3000/index.h
 
 Os cadernos, gabaritos e imagens das questões acompanham o repositório. Ao iniciar, o servidor cadastra as provas automaticamente no SQLite. As provas prontas funcionam sem download adicional ou instalação de dependências npm.
 
-O servidor usa a porta 3000 por padrão e mantém os dados em `data/`. Use `PORT` para alterar a porta ou `PROVA_DATA_DIR` para escolher outro diretório de dados. Para retomar uma tentativa, use o mesmo endereço e navegador.
+O servidor usa a porta 3000 por padrão e mantém os dados em `data/`. Use `PORT` para alterar a porta ou `PROVA_DATA_DIR` para escolher outro diretório de dados. As tentativas de visitante ficam ligadas ao navegador e ao endereço usado.
+
+## Conta e progresso
+
+Use **Criar conta** para cadastrar nome, e-mail e senha. O cadastro leva o histórico de visitante deste navegador para a nova conta. Para retomar esses simulados em outro navegador, entre na mesma instalação da Notch com seu e-mail e senha. O catálogo oficial também está disponível para visitantes.
+
+O perfil e as tentativas ficam no SQLite desta instalação. As senhas são armazenadas como hashes com salt, e cada navegador recebe sua própria sessão.
 
 ## Provas disponíveis
 
@@ -36,4 +48,4 @@ O link **Provas próprias**, no rodapé, abre a área de importação de outros 
 npm test
 ```
 
-Os testes cobrem o catálogo compartilhado, os cadernos e o gabarito de 2024, o isolamento das tentativas, a importação particular, as anulações e o cronômetro.
+Os testes cobrem cadastro, login, saída, privacidade das tentativas, catálogo oficial, importação de PDFs, anulações e cronômetro.

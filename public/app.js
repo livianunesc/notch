@@ -5,6 +5,12 @@ const nav = document.querySelector('#navigation');
 const notice = document.querySelector('#notice');
 const dialog = document.querySelector('#confirm');
 const iconPaths = {
+  star: '<path d="M12 2.8c.5 4.8 4.4 8.7 9.2 9.2-4.8.5-8.7 4.4-9.2 9.2-.5-4.8-4.4-8.7-9.2-9.2 4.8-.5 8.7-4.4 9.2-9.2Z" fill="currentColor" stroke="none"/>',
+  chart: '<path d="M4 4v16h16M8 15l4-4 3 2 5-6m-4 0h4v4"/>',
+  eye: '<path d="M2.5 12s3.2-5.5 9.5-5.5 9.5 5.5 9.5 5.5-3.2 5.5-9.5 5.5S2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.6"/>',
+  eyeOff: '<path d="m3 3 18 18M7.5 7.5C4.2 9 2.5 12 2.5 12s3.2 5.5 9.5 5.5c1.8 0 3.3-.5 4.5-1m-5-10c.2 0 .3 0 .5 0 6.3 0 9.5 5.5 9.5 5.5s-.6 1.1-1.9 2.3"/>',
+  logout: '<path d="M10 4H4v16h6m5-4 4-4-4-4m-6 4h10"/>',
+  chevron: '<path d="m6 9 6 6 6-6"/>',
   upload: '<path d="M12 16V4m-5 5 5-5 5 5M4 16v4h16v-4"/>',
   home: '<path d="m3 11 9-7 9 7v9H3zM9 20v-6h6v6"/>',
   book: '<path d="M12 5v15m0-15C9 3 5 3 3 4v15c3-1 6-1 9 1 3-2 6-2 9-1V4c-2-1-6-1-9 1Z"/>',
@@ -28,6 +34,7 @@ const link = (href, content, className = 'button secondary') => `<a class="${cla
 const outbound = (href, text) => `<a class="source" href="${escape(href)}" target="_blank" rel="noopener">${escape(text)} ${icon('external')}</a>`;
 const statusLabels = { correct: 'Acerto', wrong: 'Erro', blank: 'Em branco', invalid: 'Anulada' };
 let catalog = { exams: [], attempts: [], institutions: {} };
+let user;
 let active, clockInterval, toastTimeout, lastMark, offset, saving, dirty, endPending, routeVersion;
 
 for (const node of document.querySelectorAll('[data-icon]')) node.innerHTML = icon(node.dataset.icon);
@@ -56,25 +63,124 @@ function toast(message, persistent = false) {
 }
 
 function navigation(page) {
-  nav.innerHTML = [['inicio', 'home', 'Início'], ['catalogo', 'book', 'Simulados'], ['historico', 'history', 'Histórico']]
-    .map(([id, symbol, label]) => `<a href="#${id}" ${page === id ? 'aria-current="page"' : ''}>${icon(symbol)} ${label}</a>`).join('');
+  const current = ['preparar', 'prova'].includes(page) ? 'catalogo' : page;
+  nav.innerHTML = [['inicio', 'home', 'Início'], ['catalogo', 'book', 'Simulados'], ['historico', 'chart', 'Meu progresso']]
+    .map(([id, symbol, label]) => `<a href="#${id}" ${current === id ? 'aria-current="page"' : ''}>${icon(symbol)} ${label}</a>`).join('');
+}
+
+function accountNavigation() {
+  const account = document.querySelector('#account-nav');
+  if (!user) {
+    account.innerHTML = `${link('#entrar', 'Entrar', 'button account-login')} ${link('#cadastro', 'Criar conta', 'button primary account-register')}`;
+    return;
+  }
+  const firstName = user.name.trim().split(/\s+/)[0];
+  account.innerHTML = `<details class="account-menu">
+    <summary><span class="profile-avatar" aria-hidden="true">${escape([...firstName][0]?.toUpperCase())}</span><span class="profile-name">${escape(firstName)}</span>${icon('chevron')}</summary>
+    <div class="account-dropdown"><strong>${escape(user.name)}</strong><small>${escape(user.email)}</small>
+    ${link('#historico', icon('chart') + ' Meu progresso', 'account-link')}
+    <button type="button" class="account-link" id="sign-out">${icon('logout')} Sair da conta</button></div></details>`;
+  const button = account.querySelector('#sign-out');
+  button.onclick = async () => {
+    button.disabled = true;
+    try {
+      if (active?.finished === null) await saveAttempt();
+      ({ user } = await api('/api/auth/logout', 'POST', {}));
+      active = undefined;
+      toast('Você saiu da sua conta.');
+      if (location.hash === '#inicio' || !location.hash) void render();
+      else location.hash = '#inicio';
+    } catch (error) {
+      toast(error.message);
+      button.disabled = false;
+    }
+  };
+}
+
+function progressCard() {
+  const completed = catalog.attempts.filter(attempt => attempt.result);
+  const latest = completed[0];
+  const grade = latest?.result.overall;
+  const ratio = grade?.total ? Math.round(grade.correct / grade.total * 100) : 0;
+  return `<aside class="progress-card" aria-labelledby="progress-heading">
+    <div class="progress-heading"><span class="tile-icon">${icon('chart')}</span><h2 id="progress-heading">Meu progresso</h2></div>
+    <div class="progress-dial" style="--score:${ratio}%"><span><strong>${grade ? percent(grade) : completed.length}</strong><small>${grade ? 'de acertos' : 'concluídos'}</small></span></div>
+    <p>${latest ? escape(examTitle(latest.exam.meta) + ' · último resultado') : 'Seu desempenho aparece aqui depois do primeiro simulado.'}</p>
+    ${link('#historico', 'Ver meu histórico ' + icon('arrow'), 'progress-link')}
+  </aside>`;
 }
 
 function hero() {
-  return `<section class="hero" aria-labelledby="hero-heading">
-    <div class="hero-copy">
-      <p class="hero-kicker"><span class="signal"></span> PROVAS OFICIAIS DO ENEM</p>
-      <h1 id="hero-heading">Treine com provas<br class="hero-break"> <em>reais do ENEM.</em></h1>
-      <p class="hero-description">Escolha o ano e resolva as questões da prova original. Veja seus acertos assim que entregar.</p>
-      <button class="button light hero-action" id="choose-year" type="button">Escolher ano ${icon('arrow')}</button>
-    </div>
-    <div class="hero-art" aria-hidden="true">
-      <div class="hero-photo"></div>
-      <div class="time-chip">
-        <span class="time-chip-icon">${icon('timer')}</span><div><strong>Tempo oficial</strong><small>Cronômetro na tela</small></div>
+  const welcome = user ? 'Olá, ' + escape(user.name.trim().split(/\s+/)[0]) + '!' : 'Seu treino para o ENEM';
+  const current = catalog.attempts.find(attempt => attempt.finished === null);
+  return `<div class="dashboard-intro">
+    <section class="hero" aria-labelledby="hero-heading">
+      <div class="hero-copy">
+        <p class="hero-kicker">${welcome}</p>
+        <h1 id="hero-heading">Pratique hoje.<br> Vá mais longe.</h1>
+        <p class="hero-description">Resolva provas oficiais do ENEM, acompanhe o tempo e veja seus acertos na hora.</p>
+        ${current
+          ? link('#prova/' + current.id, 'Continuar simulado ' + icon('arrow'), 'button primary hero-action')
+          : `<button class="button primary hero-action" id="choose-year" type="button">Escolher simulado ${icon('arrow')}</button>`}
+      </div>
+      <div class="hero-art" aria-hidden="true">
+        <span class="mascot-halo"></span>
+        <span class="spark spark-large">✦</span><span class="spark spark-small">✦</span>
+        <img class="hero-mascot" src="/mascote.webp" width="1243" height="1266" alt="">
+      </div>
+    </section>
+    ${progressCard()}
+  </div>`;
+}
+
+function authView(register) {
+  main.innerHTML = `<section class="auth-layout" aria-labelledby="auth-heading">
+    <div class="auth-visual" aria-hidden="true">
+      <div class="auth-art-note"><span class="brand-icon">${icon('star')}</span><span>NOTCH<span class="brand-period">.</span></span></div>
+      <span class="auth-orbit"></span><span class="spark auth-spark">✦</span><span class="spark auth-spark-two">✦</span>
+      <div class="auth-face">
+        <div class="auth-eyes"><span class="auth-eye"><i></i></span><span class="auth-eye"><i></i></span></div>
+        <div class="auth-smile"></div>
       </div>
     </div>
+    <div class="auth-content">
+      ${link('#inicio', icon('left') + ' Voltar para o início', 'back')}
+      <div class="auth-card">
+        <h1 id="auth-heading">${register ? 'Crie sua conta' : 'Bem-vindo de volta!'}</h1>
+        <p>${register ? 'Salve seus simulados e acompanhe sua evolução.' : 'Acesse sua conta para continuar seus estudos.'}</p>
+        <form id="auth-form" class="auth-form">
+          ${register ? '<label for="auth-name">Seu nome<input id="auth-name" name="name" type="text" autocomplete="name" minlength="2" maxlength="80" required placeholder="Como podemos chamar você?"></label>' : ''}
+          <label for="auth-email">E-mail<input id="auth-email" name="email" type="email" autocomplete="email" maxlength="254" required placeholder="voce@exemplo.com"></label>
+          <label for="auth-password">Senha</label><div class="password-wrap">
+            <input id="auth-password" name="password" type="password" autocomplete="${register ? 'new-password' : 'current-password'}" ${register ? 'minlength="8" aria-describedby="password-hint"' : ''} maxlength="256" placeholder="Sua senha" required>
+            <button type="button" id="toggle-password" aria-label="Mostrar senha" aria-pressed="false">${icon('eye')}</button>
+          </div>
+          ${register ? '<small id="password-hint">Use pelo menos 8 caracteres.</small>' : ''}
+          <p class="form-error" role="alert"></p>
+          <button class="button primary auth-submit" type="submit">${register ? 'Criar minha conta' : 'Entrar'} ${icon('arrow')}</button>
+        </form>
+        <p class="auth-switch">${register ? 'Já tem uma conta?' : 'Ainda não tem uma conta?'}
+          ${link(register ? '#entrar' : '#cadastro', register ? 'Entrar' : 'Crie sua conta', 'source')}</p>
+      </div>
+      ${link('#catalogo', 'Explorar simulados sem conta', 'auth-guest')}
+    </div>
   </section>`;
+  const form = document.querySelector('#auth-form');
+  const password = form.elements.password;
+  const toggle = document.querySelector('#toggle-password');
+  toggle.onclick = () => {
+    const show = password.type === 'password';
+    password.type = show ? 'text' : 'password';
+    toggle.setAttribute('aria-label', show ? 'Ocultar senha' : 'Mostrar senha');
+    toggle.setAttribute('aria-pressed', String(show));
+    toggle.innerHTML = icon(show ? 'eyeOff' : 'eye');
+  };
+  submit(form, async () => {
+    const credentials = Object.fromEntries(new FormData(form));
+    ({ user } = await api('/api/auth/' + (register ? 'register' : 'login'), 'POST', credentials));
+    toast(register ? 'Sua conta foi criada. Boas-vindas à Notch!' : 'Você entrou na sua conta.');
+    location.hash = '#inicio';
+  });
 }
 
 function activeCard() {
@@ -205,10 +311,14 @@ function submit(form, callback) {
     const button = form.querySelector('button[type="submit"], button:not([type])');
     const error = form.querySelector('.form-error');
     button.disabled = true;
+    form.setAttribute('aria-busy', 'true');
     error.textContent = '';
     try { await callback(); }
     catch (failure) { error.textContent = failure.message; }
-    finally { button.disabled = false; }
+    finally {
+      button.disabled = false;
+      form.removeAttribute('aria-busy');
+    }
   };
 }
 
@@ -263,7 +373,7 @@ function prepare(id) {
     ${needsLanguage ? `<fieldset class="language-picker"><legend>Língua estrangeira</legend><div class="language-options">
       <label class="option"><input type="radio" name="language" value="en" required> Inglês</label>
       <label class="option"><input type="radio" name="language" value="es" required> Espanhol</label></div></fieldset>` : ''}
-    <p class="start-note">${icon('info')} O cronômetro começa ao iniciar. Suas respostas são salvas automaticamente neste navegador.</p>
+    <p class="start-note">${icon('info')} O cronômetro começa ao iniciar. Suas respostas são salvas automaticamente.</p>
     <p class="form-error" role="alert"></p><button class="button primary">Iniciar simulado ${icon('arrow')}</button>
     </form>`}
     <div class="sources">
@@ -563,11 +673,26 @@ async function render() {
   clearInterval(clockInterval);
   const [page, id] = (location.hash.slice(1) || 'inicio').split('/');
   navigation(page);
+  const authPage = page === 'entrar' || page === 'cadastro';
+  document.body.classList.toggle('auth-screen', authPage);
+  document.body.dataset.page = page;
   try {
     if (active?.finished === null) await saveAttempt();
     if (version !== routeVersion) return;
     active = undefined;
-    if (page === 'prova') {
+    if (user === undefined) {
+      const session = await api('/api/auth/session');
+      if (version !== routeVersion) return;
+      user = session.user;
+    }
+    accountNavigation();
+    if (authPage) {
+      if (user) {
+        location.hash = '#inicio';
+        return;
+      }
+      authView(page === 'cadastro');
+    } else if (page === 'prova') {
       const value = await api('/api/attempts/' + id);
       if (version !== routeVersion) return;
       showAttempt(value);
@@ -575,6 +700,10 @@ async function render() {
       const value = await api('/api/catalog');
       if (version !== routeVersion) return;
       catalog = value;
+      if (Object.hasOwn(value, 'user')) {
+        user = value.user;
+        accountNavigation();
+      }
       if (page === 'importar') importView();
       else if (page === 'historico') historyView();
       else if (page === 'minhas-provas') personalView();
@@ -583,10 +712,16 @@ async function render() {
       else catalogView(page !== 'catalogo');
     }
     window.scrollTo(0, 0);
+    if (version > 1) main.focus({ preventScroll: true });
   } catch (error) {
     if (version !== routeVersion) return;
-    main.innerHTML = `<div class="empty"><div><h2>Não foi possível abrir esta página</h2><p>${escape(error.message)}</p></div>${link('#inicio', 'Voltar ao início')}</div>`;
+    document.body.classList.remove('auth-screen');
+    main.innerHTML = `<div class="empty page-error"><div><h2>Não foi possível abrir esta página</h2><p>${escape(error.message)}</p></div>${link('#inicio', 'Voltar ao início')}</div>`;
   }
 }
+document.querySelector('#skip-link').onclick = event => {
+  event.preventDefault();
+  main.focus();
+};
 window.addEventListener('hashchange', render);
 void render();

@@ -3,23 +3,25 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#211541">
-  <title>Prova em Ponto — Simulados do ENEM com provas oficiais</title>
+  <meta name="theme-color" content="#1D59BB">
+  <meta name="description" content="Pratique com provas oficiais do ENEM, retome seus simulados e acompanhe seu desempenho.">
+  <title>Notch — Simulados oficiais do ENEM</title>
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
-  <a class="skip" href="#main">Ir para o conteúdo</a>
+  <a class="skip" id="skip-link" href="#main">Ir para o conteúdo</a>
   <header class="topbar"><div class="shell header-inner">
-    <a class="brand" href="#inicio" aria-label="Prova em Ponto, início">
-      <span class="brand-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="13" r="7.5"/><path d="M10 2h4m-2 0v3m5.5 1.5 1.5-1.5M12 9v4l2.5 1.5"/></svg></span>
-      <span>Prova em Ponto</span>
+    <a class="brand" href="#inicio" aria-label="Notch, início">
+      <span class="brand-icon" data-icon="star"></span><span>NOTCH<span class="brand-period">.</span></span>
     </a>
-    <nav aria-label="Menu principal" id="navigation"></nav>
-    <a href="#catalogo" class="button primary header-action">Fazer simulado <span data-icon="arrow"></span></a>
+    <div class="account-nav" id="account-nav" aria-label="Conta"></div>
   </div></header>
-  <main class="shell" id="main" tabindex="-1"><p class="loading" role="status">Carregando as provas do ENEM…</p></main>
-  <footer class="shell footer"><span>Prova em Ponto</span><a href="#minhas-provas">Provas próprias</a></footer>
+  <div class="shell app-layout">
+    <aside class="sidebar"><nav aria-label="Menu principal" id="navigation"></nav></aside>
+    <main id="main" tabindex="-1"><p class="loading" role="status">Carregando os simulados do ENEM…</p></main>
+  </div>
+  <footer class="shell footer"><span>Notch</span><a href="#minhas-provas">Provas próprias</a></footer>
   <div id="notice" class="notice" role="status" aria-live="polite"></div>
   <dialog id="confirm"><form method="dialog"><h2>Entregar simulado?</h2><p id="confirm-text"></p><div class="actions"><button value="cancel" class="button secondary">Continuar prova</button><button value="finish" class="button primary">Entregar agora</button></div></form></dialog>
 </body>
