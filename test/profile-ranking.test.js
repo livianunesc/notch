@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createAuth } from '../auth.js';
 import { createProfileRanking } from '../profile-ranking.js';
 
-function openStore({ moderationToken = null } = {}) {
-  const db = new DatabaseSync(':memory:');
+function openStore({ moderationToken = null, path = ':memory:' } = {}) {
+  const db = new DatabaseSync(path);
   db.exec(`
     CREATE TABLE attempts (
       id TEXT PRIMARY KEY, owner TEXT NOT NULL, exam_id TEXT NOT NULL, mode TEXT NOT NULL,
@@ -223,4 +226,67 @@ test('moderação remove apenas conteúdo público e audita o motivo sem apagar 
     const disabled = createProfileRanking(db, { moderationToken: '' });
     await assert.rejects(disabled.handle({ method: 'POST', path: moderatePath, authorization }), { status: 404 });
   } finally { db.close(); }
+});
+
+test('nome de preferência e conclusão do tour persistem por conta e ficam fora do perfil público', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'notch-profile-'));
+  const path = join(directory, 'provas.sqlite');
+  let db;
+  try {
+    ({ db } = openStore({ path }));
+    const ana = { id: 'account:ana', name: 'Ana', email: 'ana@example.test' };
+    const bia = { id: 'account:bia', name: 'Bia', email: 'bia@example.test' };
+    for (const person of [ana, bia]) {
+      db.prepare('INSERT INTO auth_users VALUES(?,?,?,?,?)').run(person.id, person.name, person.email, Buffer.alloc(16), Buffer.alloc(64));
+    }
+    const oldSettings = {
+      nickname: 'Astronauta_Ana', avatar: 'estrela', bio: 'Texto da bio', goalNote: 'Minha meta',
+      institutions: ['Inep'], goal: null, pins: [],
+      visibility: { bio: true, goal: false, institutions: false, records: false, discoverable: true }
+    };
+    db.prepare('INSERT INTO notch_profiles VALUES(?,?,?)').run(ana.id, 'astronauta_ana', JSON.stringify(oldSettings));
+    db.close();
+    db = new DatabaseSync(path);
+    let profiles = createProfileRanking(db);
+
+    async function call(path, account, input) {
+      let result;
+      await profiles.handle({ method: input === undefined ? 'GET' : 'PATCH', path, account, searchParams: new URLSearchParams(),
+        readJson: async () => input, send: value => { result = value; } });
+      return result;
+    }
+
+    const saved = () => JSON.parse(db.prepare('SELECT settings FROM notch_profiles WHERE owner=?').get(ana.id).settings);
+    assert.deepEqual(saved(), { ...oldSettings, preferredName: '', tourCompleted: false });
+    const defaults = (await call('/api/profile', bia)).profile;
+    assert.equal(defaults.preferredName, '');
+    assert.equal(defaults.tourCompleted, false);
+    for (const invalid of ['Ana\u0085', 'Ana\n', '🌟'.repeat(41), 7]) {
+      await assert.rejects(call('/api/profile', ana, { preferredName: invalid }), { status: 400 });
+    }
+    await assert.rejects(call('/api/profile', ana, { preferredName: 'Ana', tourCompleted: 'true' }), { status: 400 });
+    assert.equal(saved().preferredName, '');
+    await call('/api/profile', ana, { preferredName: '  Aninha 🌟  ' });
+    await call('/api/profile', ana, { tourCompleted: true });
+    db.close();
+    db = new DatabaseSync(path);
+    profiles = createProfileRanking(db);
+    const { profile, publicProfile } = await call('/api/profile', ana);
+    assert.equal(profile.preferredName, 'Aninha 🌟');
+    assert.equal(profile.tourCompleted, true);
+    assert.equal(profile.bio, oldSettings.bio);
+    assert.deepEqual(profile.institutions, oldSettings.institutions);
+    const publicPath = '/api/profiles/' + profile.handle;
+    assert.deepEqual((await call(publicPath)).profile, publicProfile);
+    assert.equal(publicProfile.nickname, oldSettings.nickname);
+    assert.equal('preferredName' in publicProfile, false);
+    assert.equal('tourCompleted' in publicProfile, false);
+    assert.ok((await call('/api/ranking')).rows.some(row => row.nickname === oldSettings.nickname));
+    const other = (await call('/api/profile', bia)).profile;
+    assert.equal(other.preferredName, '');
+    assert.equal(other.tourCompleted, false);
+  } finally {
+    if (db?.isOpen) db.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
 });

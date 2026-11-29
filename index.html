@@ -3,13 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#214DBC">
+  <meta name="theme-color" content="#EAF6FF">
   <meta name="description" content="Treine para ENEM, FUVEST, Unicamp e Unesp com provas, revisão e acompanhamento do seu progresso.">
-  <title>Notch — Caderno de treino para vestibular</title>
+  <title>Notch — Sua missão de estudo</title>
+  <script src="/space-theme.js"></script>
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/study.css">
   <link rel="stylesheet" href="/review.css">
   <link rel="stylesheet" href="/exam-session.css">
+  <link rel="stylesheet" href="/space-guide.css">
+  <link rel="stylesheet" href="/space-theme.css">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -18,13 +21,16 @@
     <a class="brand" href="#inicio" aria-label="Notch, início">
       <span class="brand-icon" data-icon="star"></span><span>NOTCH<span class="brand-period">.</span></span>
     </a>
-    <div class="account-nav" id="account-nav" aria-label="Conta"></div>
+    <div class="header-actions">
+      <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Alternar tema" aria-pressed="false"></button>
+      <div class="account-nav" id="account-nav" aria-label="Conta"></div>
+    </div>
   </div></header>
   <div class="shell app-layout">
     <aside class="sidebar"><nav aria-label="Menu principal" id="navigation"></nav></aside>
-    <main id="main" tabindex="-1"><p class="loading" role="status">Carregando seu caderno…</p></main>
+    <main id="main" tabindex="-1"><p class="loading" role="status">Preparando a estação…</p></main>
   </div>
-  <footer class="shell footer"><span>Notch</span><a href="#minhas-provas">Provas próprias</a></footer>
+  <footer class="shell footer"><span>Notch</span><div class="footer-links"><a href="#guia">Guia da estrela</a><a href="#minhas-provas">Provas próprias</a></div></footer>
   <div id="notice" class="notice" role="status" aria-live="polite"></div>
   <dialog id="confirm"><form method="dialog"><h2>Entregar simulado?</h2><p id="confirm-text"></p><div class="actions"><button value="cancel" class="button secondary">Continuar prova</button><button value="finish" class="button primary">Entregar agora</button></div></form></dialog>
 </body>

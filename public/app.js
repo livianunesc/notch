@@ -1,6 +1,7 @@
 import { clockDisplay, clockState, durationText } from './clock.js';
 import { answerState, downloadDraft, localDraft, persistDraft, reconcileDraft } from './exam-session.js';
 import { createStudyViews, returnToCatalog, sessionTitle } from './study.js';
+import { closeSpaceGuide, renderSpaceGuide, renderSpaceGuideReturn } from './space-guide.js';
 
 const main = document.querySelector('#main');
 const nav = document.querySelector('#navigation');
@@ -39,11 +40,11 @@ const link = (href, content, className = 'button secondary') => `<a class="${cla
 const outbound = (href, text) => `<a class="source" href="${escape(href)}" target="_blank" rel="noopener">${escape(text)} ${icon('external')}</a>`;
 const statusLabels = { correct: 'Acerto', wrong: 'Erro', blank: 'Em branco', invalid: 'Anulada' };
 let catalog = { exams: [], attempts: [], institutions: {} };
-let user, profileData, revisionData;
+let user, profileData, profileOwner, revisionData;
 let stopRevision;
 const study = createStudyViews({
   main, api, state: () => ({
-    catalog, user, profileData, profile: profileData?.profile,
+    catalog, user, profileData, profile: profileData?.profile, displayName: displayName(),
     recommendation: revisionData?.recommendation && {
       ...revisionData.recommendation, count: revisionData.recommendation.pending,
       href: '#revisao/materia?nome=' + encodeURIComponent(revisionData.recommendation.subject)
@@ -84,17 +85,23 @@ function navigation(page) {
     .map(([id, symbol, label]) => `<a href="#${id}" ${current === id ? 'aria-current="page"' : ''}>${icon(symbol)} ${label}</a>`).join('');
 }
 
+function displayName() {
+  if (!user) return '';
+  return (profileOwner === user.email && profileData?.profile?.preferredName) || user.name.trim().split(/\s+/)[0];
+}
+
 function accountNavigation() {
   const account = document.querySelector('#account-nav');
   if (!user) {
     account.innerHTML = `${link('#entrar', 'Entrar', 'button account-login')} ${link('#cadastro', 'Criar conta', 'button primary account-register')}`;
     return;
   }
-  const firstName = user.name.trim().split(/\s+/)[0];
+  const name = displayName();
   account.innerHTML = `<details class="account-menu">
-    <summary><span class="profile-avatar" aria-hidden="true">${escape([...firstName][0]?.toUpperCase())}</span><span class="profile-name">${escape(firstName)}</span>${icon('chevron')}</summary>
-    <div class="account-dropdown"><strong>${escape(user.name)}</strong><small>${escape(user.email)}</small>
+    <summary aria-label="Conta de ${escape(name)}"><span class="profile-avatar astronaut-avatar" aria-hidden="true"><img src="/astronauta.webp" alt="" width="38" height="38"></span><span class="profile-name">${escape(name)}</span>${icon('chevron')}</summary>
+    <div class="account-dropdown"><strong>${escape(name)}</strong><small>${escape(user.email)}</small>
     ${link('#perfil', icon('user') + ' Meu perfil', 'account-link')}
+    ${link('#guia?voltar=perfil', icon('star') + ' Guia da estrela', 'account-link')}
     <button type="button" class="account-link" id="sign-out">${icon('logout')} Sair da conta</button></div></details>`;
   const button = account.querySelector('#sign-out');
   button.onclick = async () => {
@@ -102,6 +109,8 @@ function accountNavigation() {
     try {
       if (active?.finished === null) await saveAttempt();
       ({ user } = await api('/api/auth/logout', 'POST', {}));
+      profileData = null;
+      profileOwner = null;
       active = undefined;
       toast('Você saiu da sua conta.');
       if (location.hash === '#inicio' || !location.hash) void render();
@@ -117,19 +126,20 @@ function authView(register) {
   main.innerHTML = `<section class="auth-layout" aria-labelledby="auth-heading">
     <div class="auth-visual" aria-hidden="true">
       <div class="auth-art-note"><span class="brand-icon">${icon('star')}</span><span>NOTCH<span class="brand-period">.</span></span></div>
-      <span class="auth-orbit"></span><span class="spark auth-spark">✦</span><span class="spark auth-spark-two">✦</span>
-      <div class="auth-face">
-        <div class="auth-eyes"><span class="auth-eye"><i></i></span><span class="auth-eye"><i></i></span></div>
-        <div class="auth-smile"></div>
+      <div class="auth-constellation">
+        <span class="auth-orbit"></span><span class="auth-orbit auth-orbit-inner"></span>
+        <span class="spark auth-spark">✦</span><span class="spark auth-spark-two">✦</span>
+        <span class="auth-moonlet"></span>
+        <img src="/astronauta.webp" class="auth-astronaut" alt="" width="768" height="768">
       </div>
     </div>
     <div class="auth-content">
       ${link('#inicio', icon('left') + ' Voltar para o início', 'back')}
       <div class="auth-card">
-        <h1 id="auth-heading">${register ? 'Crie sua conta' : 'Bem-vindo de volta!'}</h1>
-        <p>${register ? 'Salve seus simulados e acompanhe sua evolução.' : 'Acesse sua conta para continuar seus estudos.'}</p>
+        <h1 id="auth-heading">${register ? 'Comece sua missão' : 'De volta à estação!'}</h1>
+        <p>${register ? 'Crie sua conta para fazer simulados e acompanhar sua evolução.' : 'Entre para retomar seus estudos de onde parou.'}</p>
         <form id="auth-form" class="auth-form">
-          ${register ? '<label for="auth-name">Seu nome<input id="auth-name" name="name" type="text" autocomplete="name" minlength="2" maxlength="80" required placeholder="Como podemos chamar você?"></label>' : ''}
+          ${register ? '<label for="auth-name">Seu nome<input id="auth-name" name="name" type="text" autocomplete="name" minlength="2" maxlength="80" required placeholder="Nome da sua conta"></label>' : ''}
           <label for="auth-email">E-mail<input id="auth-email" name="email" type="email" autocomplete="email" maxlength="254" required placeholder="voce@exemplo.com"></label>
           <label for="auth-password">Senha</label><div class="password-wrap">
             <input id="auth-password" name="password" type="password" autocomplete="${register ? 'new-password' : 'current-password'}" ${register ? 'minlength="8" aria-describedby="password-hint"' : ''} maxlength="256" placeholder="Sua senha" required>
@@ -161,8 +171,10 @@ function authView(register) {
     const credentials = Object.fromEntries(new FormData(form));
     if (register) credentials.claimGuest = form.elements.claimGuest.checked;
     ({ user } = await api('/api/auth/' + (register ? 'register' : 'login'), 'POST', credentials));
-    toast(register ? 'Sua conta foi criada.' : 'Você entrou na sua conta.');
-    location.hash = register ? '#preferencias' : '#inicio';
+    profileData = null;
+    profileOwner = null;
+    if (!register) toast('Você voltou à estação.');
+    location.hash = register ? '#apelido?boasvindas=1' : '#inicio';
   });
 }
 
@@ -925,6 +937,7 @@ async function render() {
   const params = new URLSearchParams(query);
   stopRevision?.();
   stopRevision = undefined;
+  closeSpaceGuide();
   const isCurrent = () => version === routeVersion;
   navigation(page);
   const authPage = page === 'entrar' || page === 'cadastro';
@@ -940,7 +953,7 @@ async function render() {
       if (version !== routeVersion) return;
       user = session.user;
     }
-    accountNavigation();
+    if (!user) accountNavigation();
     if (authPage) {
       if (user) {
         location.hash = '#inicio';
@@ -948,8 +961,14 @@ async function render() {
       }
       authView(page === 'cadastro');
     } else if (page === 'prova') {
-      const value = await api('/api/attempts/' + id);
+      const [value, accountProfile] = await Promise.all([
+        api('/api/attempts/' + id),
+        user && profileOwner !== user.email ? api('/api/profile').catch(() => null) : profileData
+      ]);
       if (version !== routeVersion) return;
+      profileData = accountProfile;
+      profileOwner = accountProfile ? user?.email : null;
+      accountNavigation();
       showAttempt(value);
     } else {
       const value = await api('/api/catalog');
@@ -957,15 +976,20 @@ async function render() {
       catalog = value;
       if (Object.hasOwn(value, 'user')) {
         user = value.user;
-        accountNavigation();
+        if (profileOwner !== user?.email) {
+          profileOwner = null;
+          profileData = null;
+        }
       }
-      if (['inicio', 'perfil', 'historico', 'preferencias'].includes(page)) {
+      const profilePage = ['inicio', 'perfil', 'historico', 'preferencias', 'apelido', 'guia'].includes(page);
+      if (profilePage || (user && profileOwner !== user.email)) {
         const [profileResult, revisionResult] = await Promise.all([
           user ? api('/api/profile') : null,
           page === 'inicio' ? api('/api/revision').catch(() => null) : null
         ]);
         if (!isCurrent()) return;
         profileData = profileResult;
+        profileOwner = profileResult ? user.email : null;
         revisionData = revisionResult;
         const goalArea = profileResult?.profile.goal?.area;
         const subject = goalArea && revisionData?.subjects.find(group => group.name.localeCompare(goalArea, 'pt-BR', { sensitivity: 'base' }) === 0);
@@ -974,11 +998,20 @@ async function render() {
           if (subject.pending) revisionData.recommendation = { subject: subject.name, pending: subject.pending };
         }
       }
-      if (page === 'importar') importView();
+      accountNavigation();
+      if (page === 'apelido' && !user) {
+        location.hash = '#entrar';
+        return;
+      }
+      if (page === 'apelido' || page === 'guia') {
+        renderSpaceGuide(main, api, { route: page, profile: profileData?.profile, params,
+          fromSignup: params.get('boasvindas') === '1', name: displayName() });
+      }
+      else if (page === 'importar') importView();
       else if (page === 'historico') study.historyView();
       else if (page === 'perfil') study.profileView(params);
       else if (page === 'perfil-publico') await study.publicProfileView(id, isCurrent);
-      else if (page === 'preferencias' && user) study.onboardingView(profileData?.profile);
+      else if (page === 'preferencias' && user) study.onboardingView(profileData?.profile, params.get('boasvindas') === '1');
       else if (page === 'ranking') await study.rankingView(params, isCurrent);
       else if (page === 'recuperacao') await study.recoveryView(isCurrent);
       else if (page === 'revisao') {
@@ -994,6 +1027,7 @@ async function render() {
       else study.homeView();
     }
     if (!isCurrent()) return;
+    renderSpaceGuideReturn(main, { page, params });
     window.scrollTo(0, 0);
     if (version > 1) main.focus({ preventScroll: true });
   } catch (error) {

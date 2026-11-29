@@ -119,7 +119,7 @@ export function createStudyViews({ main, api, state, icon, escape, link, toast, 
   }
 
   function homeView() {
-    const { catalog, profile, profileData, user, recommendation, mission, activeRevision } = state();
+    const { catalog, profile, profileData, displayName, recommendation, mission, activeRevision } = state();
     const exams = officialExams().sort((a, b) => b.meta.year - a.meta.year || a.meta.day - b.meta.day);
     const current = catalog.attempts.find(attempt => attempt.finished === null);
     const latest = catalog.attempts[0];
@@ -145,17 +145,22 @@ export function createStudyViews({ main, api, state, icon, escape, link, toast, 
       <div class="study-intro">
         <section class="study-ticket" aria-labelledby="study-title">
           <div class="study-ticket-copy">
-            <p class="ticket-kicker">${isCurrent ? 'Prova em andamento' : expired ? 'Prazo encerrado' : user ? 'Seu plano de estudo' : 'Caderno de treino'}</p>
-            <h1 id="study-title">${exam ? escape(sessionTitle(exam.meta)) : 'O que você vai treinar hoje?'}</h1>
+            <p class="ticket-kicker">${isCurrent ? 'Missão em andamento' : expired ? 'Prazo encerrado' : 'Estação Notch'}</p>
+            <h1 id="study-title">${exam ? escape(sessionTitle(exam.meta)) : displayName ? 'Qual é sua missão hoje, ' + escape(displayName) + '?' : 'Pronto para decolar?'}</h1>
             ${isCurrent ? `<div class="ticket-meta"><span>${icon('book')} ${escape(currentQuestion)}</span>
               <span>${icon('check')} ${current.answered} ${current.answered === 1 ? 'resposta salva' : 'respostas salvas'}</span>
               ${current.mode !== 'free' && due ? `<span>${icon('timer')} Prazo até ${dateTime(due)}</span>` : '<span>Treino livre</span>'}</div>
               ${link('#prova/' + current.id, 'Continuar prova ' + icon('arrow'), 'button primary')}`
               : expired ? `<p>Confira o resultado com as respostas salvas até o prazo.</p>${link('#prova/' + expired.id, 'Ver resultado ' + icon('arrow'), 'button primary')}` : budget.html}
-            ${link('#catalogo?todas=1', 'Ver todas as provas', 'ticket-library')}
+            <div class="ticket-links">${link('#catalogo?todas=1', 'Ver todas as provas', 'ticket-library')}
+              ${link('#guia', profile?.tourCompleted ? 'Rever o guia da estrela' : 'Guia da estrela', 'ticket-library')}</div>
           </div>
           <span class="ticket-notch" aria-hidden="true">${icon('star')}</span>
-          <img src="/mascote.webp" alt="" width="1243" height="1266" class="ticket-mascot">
+          <div class="ticket-crew" aria-hidden="true">
+            <span class="crew-orbit"></span><span class="crew-spark">✦</span>
+            <img src="/astronauta.webp" alt="" width="768" height="768" class="ticket-astronaut">
+            <img src="/mascote.webp" alt="" width="1243" height="1266" class="ticket-mascot">
+          </div>
         </section>
         <aside class="study-side">
           <section class="study-side-note"><h2>${icon('flag')} Minha meta</h2>
@@ -227,22 +232,25 @@ export function createStudyViews({ main, api, state, icon, escape, link, toast, 
       <div class="bank-checks">${Object.entries(banks).map(([id, bank]) => `<label class="check-field"><input type="checkbox" name="institutions" value="${id}" ${selected.includes(id) ? 'checked' : ''}> ${escape(bank.label)}</label>`).join('')}</div></fieldset>`;
   }
 
-  function onboardingView(profile) {
+  function onboardingView(profile, fromSignup = false) {
+    const next = fromSignup ? '#guia?boasvindas=1' : '#inicio';
+    const { displayName } = state();
     main.innerHTML = `<section class="subpage narrow onboarding">
-      <header class="onboarding-heading"><span class="cover-notch" aria-hidden="true">${icon('star')}</span>
-      <h1>Qual prova você quer prestar?</h1><p>Escolha uma ou mais bancas para ver as provas delas na abertura.</p></header>
+      <header class="onboarding-heading"${fromSignup ? ' data-mission' : ''}><span class="cover-notch" aria-hidden="true">${icon('star')}</span>
+      ${fromSignup ? '<img class="preferences-guide" src="/mascote.webp" alt="" width="1243" height="1266">' : ''}
+      <h1>Qual prova você quer prestar?</h1><p>${fromSignup && displayName ? escape(displayName) + ', escolha as suas bancas para encontrá-las logo na entrada da estação.' : 'Escolha uma ou mais bancas para ver as provas delas na abertura.'}</p></header>
       <form class="panel form-panel" id="onboarding-form">
         ${institutionControls(profileBankIds(profile))}
         <label>Sua meta em uma frase <span class="muted">(opcional)</span><input name="goalNote" maxlength="140" placeholder="Quero treinar para a Unicamp e a FUVEST." value="${escape(profile?.goalNote)}"></label>
         <p class="form-error" role="alert"></p>
-        <div class="actions"><button type="submit" class="button primary">Salvar preferências ${icon('arrow')}</button>${link('#inicio', 'Pular por enquanto', 'button secondary')}</div>
+        <div class="actions"><button type="submit" class="button primary">Salvar preferências ${icon('arrow')}</button>${link(next, 'Pular por enquanto', 'button secondary')}</div>
       </form>
     </section>`;
     const form = main.querySelector('#onboarding-form');
     submit(form, async () => {
       const values = new FormData(form);
       await api('/api/profile', 'PATCH', { institutions: values.getAll('institutions'), goalNote: values.get('goalNote') });
-      location.hash = '#inicio';
+      location.hash = next;
     });
   }
 
@@ -260,10 +268,10 @@ export function createStudyViews({ main, api, state, icon, escape, link, toast, 
     </article>`).join('')}</div>`;
   }
 
-  function profileCard(profile) {
-    const name = profile.nickname || profile.handle || 'Estudante';
+  function profileCard(profile, personalName) {
+    const name = personalName || profile.nickname || profile.handle || 'Estudante';
     return `<header class="profile-cover">
-      <span class="student-avatar" aria-hidden="true">${avatarLabels[profile.avatar] ?? avatarLabels.estrela}</span>
+      ${personalName ? '<span class="student-avatar student-astronaut" aria-hidden="true"><img src="/astronauta.webp" alt="" width="90" height="90"></span>' : `<span class="student-avatar" aria-hidden="true">${avatarLabels[profile.avatar] ?? avatarLabels.estrela}</span>`}
       <div><h1>${escape(name)}</h1>${profile.handle ? `<span class="profile-handle">@${escape(profile.handle)}</span>` : ''}
       ${profile.bio ? `<p>${escape(profile.bio)}</p>` : ''}
       ${profile.goalNote ? `<p><strong>Meta</strong> · ${escape(profile.goalNote)}</p>` : ''}
@@ -293,7 +301,8 @@ export function createStudyViews({ main, api, state, icon, escape, link, toast, 
       <h1>Editar perfil</h1>
       <form id="profile-form" class="panel form-panel">
         <div class="form-grid">
-          <label>Apelido<input name="nickname" minlength="2" maxlength="32" value="${escape(profile.nickname)}"><small>Use letras, números, hífens ou sublinhados. Em branco, usamos seu identificador público.</small></label>
+          <label>Como você gostaria de ser chamado?<input name="preferredName" maxlength="40" value="${escape(profile.preferredName)}"><small>Só você vê este nome na sua conta.</small></label>
+          <label>Apelido público<input name="nickname" minlength="2" maxlength="32" value="${escape(profile.nickname)}"><small>Use letras, números, hífens ou sublinhados.</small></label>
           <label>Identificador público<input readonly value="${escape(profile.handle)}"></label>
           <label>Avatar<select name="avatar">${Object.keys(avatarLabels).map(value => `<option value="${value}" ${value === profile.avatar ? 'selected' : ''}>${avatarLabels[value]} ${value}</option>`).join('')}</select></label>
           <label class="wide">Bio<textarea name="bio" maxlength="240" rows="3">${escape(profile.bio)}</textarea></label>
@@ -338,7 +347,7 @@ export function createStudyViews({ main, api, state, icon, escape, link, toast, 
         const [metric, attemptId] = value.split('|');
         return { metric, attemptId };
       });
-      const fields = Object.fromEntries(['nickname', 'avatar', 'bio', 'goalNote'].map(name => [name, values.get(name)]));
+      const fields = Object.fromEntries(['preferredName', 'nickname', 'avatar', 'bio', 'goalNote'].map(name => [name, values.get(name)]));
       await api('/api/profile', 'PATCH', { ...fields, institutions: values.getAll('institutions'), goal, pins, visibility });
       toast('Perfil salvo.');
       location.hash = '#perfil';
@@ -346,7 +355,7 @@ export function createStudyViews({ main, api, state, icon, escape, link, toast, 
   }
 
   function profileView(params) {
-    const { user, profileData } = state();
+    const { user, profileData, displayName } = state();
     if (!user || !profileData?.profile) {
       main.innerHTML = `<section class="subpage narrow"><h1>Seu perfil</h1><p class="lede">Use uma conta para definir suas metas e levar seu histórico a outros aparelhos.</p>
         <div class="actions">${link('#entrar', 'Entrar', 'button primary')}${link('#cadastro', 'Criar conta')}${link('#historico', 'Ver histórico neste navegador')}</div></section>`;
@@ -361,9 +370,9 @@ export function createStudyViews({ main, api, state, icon, escape, link, toast, 
       return;
     }
     main.innerHTML = `<section class="subpage profile-page">
-      ${profileCard(profile)}
+      ${profileCard(profile, displayName)}
       <div class="actions profile-actions">${link('#perfil?editar=1', 'Editar perfil', 'button primary')}
-      ${link('#perfil?visualizar=1', 'Ver como visitante')}${link('#historico', 'Histórico e progresso')}${link('#recuperacao', 'Segurança')}</div>
+      ${link('#perfil?visualizar=1', 'Ver como visitante')}${link('#historico', 'Histórico e progresso')}${link('#recuperacao', 'Segurança')}${link('#guia?voltar=perfil', 'Guia da estrela')}</div>
       <section class="profile-goal"><h2>Meta de desempenho</h2>
         ${profile.goal ? `<p>${escape(banks[profile.goal.institution]?.label ?? profile.goal.institution)}
         ${profile.goal.year ? ' · ' + escape(profile.goal.year) : ''}${profile.goal.area ? ' · ' + escape(profile.goal.area) : ''} · Alvo ${number(profile.goal.target)}${profile.goal.metric === 'percent' ? '%' : ' acertos'}</p>

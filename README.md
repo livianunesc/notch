@@ -2,9 +2,15 @@
 
 Caderno de treino para ENEM, FUVEST, Unicamp e Unesp. Comece pelo catálogo ou importe uma prova em **Provas próprias**.
 
-![Painel da Notch com escolha de tempo, provas das quatro bancas e acesso à revisão](docs/notch-inicio.webp)
+## Interface
 
-[Celular de 360 px](docs/notch-celular.webp) · [Caderno de revisão](docs/notch-revisao.webp) · [Resultado e selo](docs/notch-resultado.webp)
+![Estação Notch no modo Sol, com nuvens, astronauta 3D, estrela-guia e catálogo de provas](docs/notch-inicio.webp)
+
+[Modo Lua](docs/notch-noite.webp) · [Lançamento do foguete](docs/notch-lancamento.webp) · [Nome de astronauta](docs/notch-astronauta.webp) · [Guia da estrela](docs/notch-guia.webp) · [Celular de 360 px](docs/notch-celular.webp)
+
+Ao criar a conta, escolha como quer ser chamado. O nome de preferência fica no seu perfil privado. A estrela apresenta os simulados, o ranking e o caderno de erros. O guia pode ser retomado ou aberto de novo pela tela inicial e pelo perfil.
+
+O botão Sol/Lua troca o cenário de nuvens pelo céu com planetas e estrela cadente. Cada troca lança o foguete com a dupla. O modo fica salvo neste navegador e a interface respeita a preferência por movimento reduzido.
 
 ## Executar
 
@@ -40,6 +46,7 @@ Os cadernos e gabaritos foram conferidos com as cópias disponíveis. A consulta
 | `#revisao`, `#revisao/:sessão` | Cadernos, seleção de erros e sessões de foco |
 | `#perfil`, `#historico`, `#ranking` | Meta, recordes, evolução e classificação compartilhada |
 | `#cadastro`, `#entrar`, `#recuperacao` | Conta, preferências e recuperação por código de uso único |
+| `#apelido`, `#guia` | Nome de preferência e apresentação da plataforma pela estrela |
 | `#minhas-provas` | Importação e conferência de cadernos particulares |
 
 O servidor encerra o simulado no prazo com as respostas recebidas. Se a conexão cair durante a prova, o navegador guarda as alterações como rascunho. Ao voltar antes do prazo, o app sincroniza o rascunho e pede uma escolha quando a mesma resposta mudou em outro lugar. Depois do prazo, o rascunho pode ser baixado separadamente.
@@ -71,4 +78,4 @@ npm run build
 npm test
 ```
 
-O build confere os manifestos e as páginas do catálogo. A suíte cobre correção, anulações, limite do destaque, concorrência de entrega, prazo sem navegador aberto, contas, privacidade, recuperação, revisões, retificações e ranking. As capturas foram obtidas em Chromium com o banco em um diretório de teste.
+O build confere os manifestos e as páginas do catálogo. A suíte cobre correção, anulações, limite do destaque, concorrência de entrega, prazo sem navegador aberto, contas, nome de preferência, privacidade, recuperação, revisões, retificações e ranking. As capturas foram obtidas em Chromium com o banco em um diretório de teste.

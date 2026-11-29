@@ -4,17 +4,22 @@
 .study-intro { display: grid; grid-template-columns: minmax(0, 2.35fr) minmax(184px, .85fr); gap: 18px; align-items: stretch; }
 .study-ticket { position: relative; isolation: isolate; min-height: 315px; display: flex; align-items: center; background: var(--paper-blue); border: 1px solid #C4D5F8; border-radius: 17px; overflow: hidden; }
 .study-ticket::before { position: absolute; z-index: -1; inset: 0 43% 0 33px; content: ''; opacity: .6; background: repeating-linear-gradient(transparent 0 31px, #A1B9E13E 31px 32px); }
-.study-ticket-copy { position: relative; z-index: 1; width: min(71%, 550px); padding: 25px 0 25px clamp(20px, 3.1vw, 43px); }
+.study-ticket-copy { position: relative; z-index: 1; width: min(62%, 570px); padding: 25px 0 25px clamp(20px, 3.1vw, 43px); }
 .ticket-kicker { margin-bottom: 8px; color: var(--accent); font-size: 13px; font-weight: 820; letter-spacing: .075em; text-transform: uppercase; }
-.study-ticket h1 { max-width: 530px; font-size: clamp(33px, 4.15vw, 63px); line-height: .98; margin-bottom: 16px; }
+.study-ticket h1 { max-width: 530px; overflow-wrap: anywhere; font-size: clamp(33px, 4.15vw, 63px); line-height: .98; margin-bottom: 16px; }
 .study-ticket .button.primary { min-height: 47px; }
 .study-ticket p { margin-bottom: 10px; }
 .ticket-meta { display: grid; gap: 4px; margin-bottom: 15px; font-weight: 650; }
 .ticket-meta .icon { color: var(--accent); }
 .ticket-library { display: block; width: fit-content; min-height: 38px; margin-top: 5px; padding-block: 8px; color: var(--accent); font-weight: 750; }
 .ticket-library:hover { text-decoration: underline; }
-.ticket-mascot { position: absolute; z-index: 0; right: 2%; bottom: 6%; width: 34%; height: auto; max-width: 270px; transform: rotate(-7deg); filter: drop-shadow(0 12px 10px #1B346844); animation: mascot-hover 5s ease-in-out infinite; }
-@keyframes mascot-hover { 0%, 100% { transform: translateY(0) rotate(-7deg); } 50% { transform: translateY(-7px) rotate(-5deg); } }
+.ticket-links { display: flex; flex-wrap: wrap; align-items: center; column-gap: 18px; }
+.ticket-crew { position: absolute; inset: 0 0 0 auto; width: 44%; pointer-events: none; }
+.crew-orbit { position: absolute; inset: 14% 2% 10% -7%; border: 1px solid #446ac360; border-radius: 50%; transform: rotate(-35deg); }
+.crew-orbit::before { content: ''; position: absolute; inset: 7%; border-radius: inherit; border: 1px dashed #6295d47a; }
+.crew-spark { position: absolute; left: 9%; top: 17%; color: #e5a825; font-size: clamp(17px, 2.7vw, 36px); }
+.ticket-astronaut { position: absolute; top: 11%; right: 5%; height: 80%; width: 81%; object-fit: contain; filter: drop-shadow(0 12px 14px #1b346844); animation: astronaut-drift 6s ease-in-out infinite; }
+.ticket-mascot { position: absolute; right: 4%; bottom: 10%; width: 33%; max-width: 128px; height: auto; filter: drop-shadow(0 10px 9px #1b346833); animation: astronaut-drift 5s -2s ease-in-out infinite; }
 .ticket-notch, .cover-notch { display: grid; place-items: center; width: 30px; aspect-ratio: 1; color: var(--accent); background: var(--paper-yellow); clip-path: polygon(0 0, 100% 0, 100% 100%, 48% 79%, 0 100%); }
 .ticket-notch { position: absolute; z-index: 2; top: 0; right: 16px; width: 38px; }
 .study-side { display: grid; gap: 11px; }
@@ -167,9 +172,13 @@ body[data-page="prova"] .app-layout { display: block; }
   .review-note > h2 { padding-right: 21px; }
   .review-note > p:not(.weekly-mission) { padding-right: 28px; }
   .study-ticket { min-height: 280px; }
-  .study-ticket-copy { width: min(100%, 455px); padding-block: 17px; padding-right: 20%; }
+  .study-ticket-copy { width: min(100%, 455px); padding-block: 20px; padding-right: 30%; }
   .study-ticket h1 { font-size: clamp(31px, 8.6vw, 43px); }
-  .ticket-mascot { width: 27%; right: -4%; bottom: 23%; }
+  .ticket-crew { width: 34%; top: 18%; bottom: 3%; right: -1%; }
+  .ticket-astronaut { width: 116%; right: -8%; height: 65%; }
+  .ticket-mascot { width: 46%; right: 15%; bottom: 18%; }
+  .crew-orbit { inset: 16% 0 13% -15%; }
+  .crew-spark { left: 2%; }
   .study-featured { margin-top: 19px; }
   .study-featured .section-head { flex-wrap: wrap; }
   .study-featured .section-head .button { margin-top: -6px; }
@@ -214,3 +223,7 @@ body[data-page="prova"] .app-layout { display: block; }
 @media (max-width: 850px) {
   body:not(.auth-screen):not(.exam-screen) .notice { bottom: calc(68px + env(safe-area-inset-bottom)); }
 }
+
+.profile-cover h1 { overflow-wrap: anywhere; }
+.onboarding-heading[data-mission] { position: relative; min-height: 120px; padding-right: clamp(82px, 16vw, 145px); }
+.preferences-guide { position: absolute; bottom: 5px; right: 12px; width: clamp(72px, 13vw, 126px); height: auto; animation: astronaut-drift 5s ease-in-out infinite; }

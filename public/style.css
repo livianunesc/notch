@@ -254,20 +254,55 @@ dialog p { margin: 10px 0 18px; }
 .auth-screen .topbar, .auth-screen .sidebar, .auth-screen .footer { display: none; }
 .auth-screen .app-layout { display: block; width: min(1440px, 100%); }
 .auth-layout { min-height: 100dvh; display: grid; grid-template-columns: minmax(0, 1.06fr) minmax(0, 1fr); gap: clamp(20px, 4vw, 66px); padding: 19px; }
-.auth-visual { position: relative; display: grid; place-items: center; overflow: hidden; isolation: isolate; border-radius: clamp(17px, 3vw, 30px); background: linear-gradient(152deg, var(--cream) -18%, var(--yellow) 68%, #f5a613 115%); }
-.auth-art-note { position: absolute; top: clamp(20px, 3vw, 40px); left: clamp(20px, 3vw, 40px); display: flex; gap: 8px; align-items: center; color: var(--deep); font-size: 25px; font-weight: 900; letter-spacing: -.07em; }
+.auth-visual {
+  position: relative;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  isolation: isolate;
+  border-radius: clamp(17px, 3vw, 30px);
+  background: radial-gradient(ellipse at 50% 55%, #fff6c9 0%, #e3f4ff 48%, #a9d9ff 100%);
+}
+.auth-art-note { position: absolute; z-index: 2; top: clamp(20px, 3vw, 40px); left: clamp(20px, 3vw, 40px); display: flex; gap: 8px; align-items: center; color: var(--deep); font-size: 25px; font-weight: 900; letter-spacing: -.07em; }
 .auth-art-note .brand-icon { color: var(--yellow); background: var(--deep); }
-.auth-orbit { position: absolute; z-index: -1; top: 17%; left: 10%; width: 85%; aspect-ratio: 1; border-radius: 50%; border: 1px solid #fff8; background: #fff3; box-shadow: 0 0 0 23px #fff2, 0 0 0 47px #ffffff17; }
-.auth-spark { top: 28%; left: 12%; color: #fff8d1; font-size: 42px; }
-.auth-spark-two { right: 10%; bottom: 20%; color: #fff8d1; font-size: 33px; }
-.auth-face { position: relative; width: min(83%, 480px); margin-top: -3%; transform: rotate(-8deg); animation: face-in .6s both; }
-.auth-eyes { display: flex; justify-content: center; gap: 4.5%; }
-.auth-eye { position: relative; display: block; width: 44%; aspect-ratio: .67; transform: rotate(9deg); background: radial-gradient(ellipse at 36% 28%, #fffef3 0 38%, #fff5d7 75%, #e9ca85 100%); border-radius: 50%; box-shadow: inset 0 -5px 13px #95622028, 0 10px 17px #8c50041f; }
-.auth-eye:nth-child(2) { transform: translateY(-5%) rotate(14deg); }
-.auth-eye i { position: absolute; width: 55%; aspect-ratio: .78; top: 18%; right: 12%; background: #173268; border-radius: 50%; box-shadow: inset 0 -8px 20px #08244f; animation: glance 7s ease-in-out infinite; }
-.auth-eye i::before { content: ''; position: absolute; top: 15%; left: 17%; width: 33%; aspect-ratio: 1; background: #fff8de; border-radius: 50%; }
-.auth-eye i::after { content: ''; position: absolute; top: 40%; left: 34%; width: 12%; aspect-ratio: 1; background: #fff7dc; border-radius: 50%; }
-.auth-smile { width: 56px; height: 25px; border: 5px solid #173268; border-top: 0; border-radius: 0 0 55px 55px; margin: 12px auto 0; }
+.auth-constellation { position: relative; isolation: isolate; display: grid; place-items: center; align-self: stretch; width: 100%; }
+.auth-orbit {
+  position: absolute;
+  z-index: -1;
+  width: min(78%, 600px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  border: 1px solid #fff;
+  box-shadow: 0 0 0 24px #ffffff3a, 0 0 0 48px #ffffff24;
+  opacity: .86;
+}
+.auth-orbit-inner { width: min(64%, 470px); border-style: dashed; transform: rotate(-20deg); box-shadow: none; }
+.auth-spark { top: 29%; left: 15%; color: #fff8d1; font-size: 42px; }
+.auth-spark-two { right: 11%; bottom: 21%; color: #fff8d1; font-size: 33px; }
+.auth-moonlet {
+  position: absolute;
+  right: 14%;
+  top: 26%;
+  z-index: -1;
+  width: 11%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: radial-gradient(circle at 36% 29%, #fff8cf, #ffe58e 48%, #edb762);
+  box-shadow: inset 3px 3px 6px #fff6d680, 0 10px 28px #4188ad35;
+}
+.auth-astronaut {
+  display: block;
+  width: min(77%, 480px);
+  height: auto;
+  object-fit: contain;
+  transform: rotate(-8deg);
+  filter: drop-shadow(0 26px 20px #28418342);
+  animation: astronaut-drift 6s ease-in-out infinite both;
+}
+@keyframes astronaut-drift {
+  0%, 100% { transform: translateY(0) rotate(-8deg); }
+  50% { transform: translateY(-12px) rotate(-4deg); }
+}
 .auth-content { width: min(100%, 430px); min-width: 0; margin-inline: auto; align-self: center; padding: 24px 12px 24px 0; }
 .auth-content .back { font-size: 13px; margin-bottom: 23px; }
 .auth-card { padding: clamp(17px, 2.6vw, 31px); border-radius: 19px; background: white; border: 1px solid var(--line); box-shadow: var(--shadow); animation: rise-in .4s both; }
@@ -285,18 +320,22 @@ dialog p { margin: 10px 0 18px; }
 .auth-switch a { margin-left: 3px; }
 .auth-guest { display: table; margin: 17px auto 0; color: var(--accent); font-weight: 730; font-size: 13px; }
 .auth-guest:hover { text-decoration: underline; }
-@keyframes face-in { from { opacity: 0; transform: translateY(10px) rotate(-12deg); } to { opacity: 1; transform: translateY(0) rotate(-8deg); } }
-@keyframes glance { 0%, 72%, 100% { transform: translate(0, 0); } 82%, 88% { transform: translate(-8%, 7%); } }
 @media (max-width: 750px) {
   .auth-layout { grid-template-columns: 1fr; gap: 10px; padding: 10px; min-height: 0; }
-  .auth-visual { min-height: 173px; }
+  .auth-visual { min-height: 196px; }
   .auth-art-note { top: 12px; left: 12px; font-size: 20px; }
   .auth-spark { font-size: 23px; top: 30%; left: 25%; }
   .auth-spark-two { font-size: 19px; right: 21%; bottom: 17%; }
-  .auth-face { width: 183px; margin-top: 4px; }
-  .auth-smile { width: 29px; height: 14px; border-width: 3px; margin-top: 5px; }
+  .auth-astronaut { width: min(58%, 196px); }
+  .auth-orbit { width: min(66%, 210px); }
+  .auth-orbit-inner { width: min(51%, 163px); }
   .auth-content { padding: 5px 3px 18px; }
   .auth-content .back { margin-bottom: 10px; }
 }
 
 main:focus { outline: none; }
+
+.astronaut-avatar, .student-astronaut { overflow: hidden; }
+.astronaut-avatar img, .student-astronaut img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.profile-name { max-width: min(21vw, 140px); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.footer-links { display: flex; gap: 12px; flex-wrap: wrap; justify-content: flex-end; }

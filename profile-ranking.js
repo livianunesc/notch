@@ -183,6 +183,9 @@ export function createProfileRanking(db, { clock = Date.now, moderationToken = p
       field TEXT NOT NULL, content_hash TEXT NOT NULL, reason TEXT NOT NULL, removed INTEGER NOT NULL,
       PRIMARY KEY(owner,field,content_hash)
     );
+    UPDATE notch_profiles
+      SET settings=json_insert(settings, '$.preferredName', '', '$.tourCompleted', json('false'))
+      WHERE json_type(settings, '$.preferredName') IS NULL OR json_type(settings, '$.tourCompleted') IS NULL;
   `);
 
   const accountSelect = `SELECT a.id,p.settings,
@@ -240,7 +243,8 @@ export function createProfileRanking(db, { clock = Date.now, moderationToken = p
 
   function settings(entry) {
     return entry.settings ? decode(entry.settings) :
-      { nickname: '', avatar: 'estrela', bio: '', goalNote: '', institutions: [], goal: null, visibility: { ...defaultVisibility }, pins: [] };
+      { nickname: '', preferredName: '', tourCompleted: false, avatar: 'estrela', bio: '', goalNote: '',
+        institutions: [], goal: null, visibility: { ...defaultVisibility }, pins: [] };
   }
 
   function publicIdentity(entry, profile = settings(entry), removed = removedFields(entry, profile)) {
@@ -331,6 +335,16 @@ export function createProfileRanking(db, { clock = Date.now, moderationToken = p
           /^estudante-[a-f\d]{16}$/i.test(profile.nickname))) {
         fail(400, 'Use de 2 a 32 letras, números, hífens ou sublinhados no apelido.');
       }
+    }
+    if ('preferredName' in input) {
+      if (typeof input.preferredName !== 'string' || /\p{Cc}/u.test(input.preferredName) || [...input.preferredName.trim()].length > 40) {
+        fail(400, 'Informe um nome de preferência de até 40 caracteres, sem caracteres de controle.');
+      }
+      profile.preferredName = input.preferredName.trim();
+    }
+    if ('tourCompleted' in input) {
+      if (typeof input.tourCompleted !== 'boolean') fail(400, 'Informe se a apresentação foi concluída.');
+      profile.tourCompleted = input.tourCompleted;
     }
     for (const [field, max, label] of [['bio', 240, 'A bio'], ['goalNote', 140, 'A meta em uma frase']]) {
       if (field in input) profile[field] = clearText(input[field], max, label);
