@@ -1,3 +1,4 @@
+import { createMailer } from './mail.js';
 import { createServer } from 'node:http';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile, rename, rm, mkdtemp } from 'node:fs/promises';
@@ -13,6 +14,11 @@ import { createAuth, publicUser } from './auth.js';
 import { createAttempts, migrateAttempts } from './attempts.js';
 import { createProfileRanking } from './profile-ranking.js';
 import { createRevision } from './revision.js';
+import { createAttemptInsights, createPilot } from './attempt-insights.js';
+import { createAgenda } from './agenda.js';
+import { createSocial } from './social.js';
+import { createCommunity } from './community.js';
+import { createQuestionBank, editorialFor } from './question-bank.js';
 
 const run = promisify(execFile);
 const publicDir = fileURLToPath(new URL('./public/', import.meta.url));
@@ -31,6 +37,17 @@ const staticTypes = {
   '/space-theme.css': 'text/css; charset=utf-8',
   '/space-guide.js': 'text/javascript; charset=utf-8',
   '/space-guide.css': 'text/css; charset=utf-8',
+  '/attempt-events.js': 'text/javascript; charset=utf-8',
+  '/attempt-studio.js': 'text/javascript; charset=utf-8',
+  '/attempt-studio.css': 'text/css; charset=utf-8',
+  '/agenda.js': 'text/javascript; charset=utf-8',
+  '/agenda.css': 'text/css; charset=utf-8',
+  '/agenda-sw.js': 'text/javascript; charset=utf-8',
+  '/community.js': 'text/javascript; charset=utf-8',
+  '/community.css': 'text/css; charset=utf-8',
+  '/social.js': 'text/javascript; charset=utf-8',
+  '/question-bank.js': 'text/javascript; charset=utf-8',
+  '/question-bank.css': 'text/css; charset=utf-8',
   '/study.js': 'text/javascript; charset=utf-8',
   '/revision.js': 'text/javascript; charset=utf-8',
   '/exam-session.js': 'text/javascript; charset=utf-8',
@@ -136,7 +153,7 @@ function checkPrintedVersion(meta, booklet, key) {
   }
 }
 
-export async function createApp({ directory = resolve('data'), clock = Date.now, catalogDirectory = bundledCatalog } = {}) {
+export async function createApp({ directory = resolve('data'), clock = Date.now, catalogDirectory = bundledCatalog, mailer = createMailer(), push } = {}) {
   await mkdir(directory, { recursive: true });
   const db = new DatabaseSync(join(directory, 'provas.sqlite'));
   db.exec(`
@@ -161,19 +178,44 @@ export async function createApp({ directory = resolve('data'), clock = Date.now,
     catch (error) { db.close(); throw error; }
   }
   migrateAttempts(db);
-  const auth = createAuth(db, clock);
-  const profiles = createProfileRanking(db, { clock });
-  const revision = createRevision(db, { clock });
+  const agenda = createAgenda(db, { clock, push });
+  const pilot = createPilot(db, clock);
+  let questionBank, community;
+  const auth = createAuth(db, clock, { mailer, onClaimGuest(guest, owner) {
+    agenda.migrateGuest(guest, owner);
+    questionBank.transferGuest(owner, guest);
+  } });
+  const profiles = createProfileRanking(db, { clock, listAwards: agenda.listAwards });
+  const social = createSocial(db, { profiles, clock, notify: agenda.notify });
+  const mayReveal = roomId => Boolean(community?.mayReveal(roomId));
+  const revision = createRevision(db, {
+    clock, agenda, pilot, canRecordAttempt: attempt => !attempt.room_id || mayReveal(attempt.room_id),
+    findEquivalent: (owner, ref) => questionBank.findEquivalent(owner, ref)
+  });
   const getExam = (id, owner) => {
     const exam = db.prepare(`SELECT id,owner,meta,status,page_count,essay_page,questions,key_hash,length(booklet) AS has_booklet
       FROM exams WHERE id=? AND owner IN (?,?)`).get(id, owner, officialOwner);
     if (!exam) fail(404, 'Prova indisponível.');
     exam.meta = decode(exam.meta);
     exam.meta.format ??= exam.meta.essay ? 'mixed' : 'objective';
-    exam.meta.keyVersion = keyVersion(decode(exam.questions), exam.key_hash);
+    const questions = decode(exam.questions);
+    exam.meta.keyVersion = keyVersion(questions, exam.key_hash);
+    if (exam.owner === officialOwner) {
+      exam.questions = encode(questions.map(question => {
+        const classification = editorialFor(exam.id, question.id);
+        if (!classification) return question;
+        const { subject, topic, difficulty } = classification;
+        return { ...question, subject, topic, difficulty };
+      }));
+    }
     return exam;
   };
-  const attempts = createAttempts(db, { clock, getExam, publicExam, profiles, revision });
+  const attempts = createAttempts(db, { clock, getExam, publicExam, profiles, revision, agenda, pilot, mayReveal, completeRoomCommitment: (id, owner) => community?.completeCommitment(id, owner) });
+  const insights = createAttemptInsights(db, { clock, getAttempt: attempts.load, mayReveal, pilot,
+    findEquivalent: (owner, reference) => questionBank.findEquivalent(owner, reference), launchShort: attempts.startShort });
+  questionBank = createQuestionBank(db, { clock, launchShort: attempts.startShort, mayReveal });
+  community = createCommunity(db, { clock, getExam, publicExam, attempts, social, agenda,
+    shareableAnnotation: insights.shareableAnnotation });
   attempts.backfill();
   async function importExam(req, owner) {
     if (!req.headers['content-type']?.startsWith('multipart/form-data;')) fail(400, 'Envie o formulário com os dois PDFs.');
@@ -233,6 +275,15 @@ export async function createApp({ directory = resolve('data'), clock = Date.now,
     const send = value => { res.setHeader('Content-Type', 'application/json; charset=utf-8'); res.end(encode(value)); };
     const method = req.method;
     const { owner, account } = identity;
+    if (method === 'GET' && path === '/api/auth/email') return send(auth.emailStatus(identity));
+    const emailRoute = path.match(/^\/api\/auth\/email\/(verify|reset)\/(request|complete)$/);
+    if (method === 'POST' && emailRoute) {
+      if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? '')) fail(415, 'Envie os dados como JSON.');
+      const [, purpose, action] = emailRoute;
+      const input = await json(req);
+      return send(await (action === 'request' ? auth.sendEmailLink(req, identity, input, purpose)
+        : auth.consumeEmailLink(req, res, identity, input, purpose)));
+    }
     if (method === 'GET' && path === '/api/auth/recovery') return send(auth.recoveryStatus(identity));
     if (method === 'POST' && path === '/api/auth/recovery/code') return send(await auth.recoveryCode(req, identity, await json(req)));
     if (method === 'POST' && path === '/api/auth/recovery/reset') {
@@ -251,8 +302,40 @@ export async function createApp({ directory = resolve('data'), clock = Date.now,
         .map(exam => {
           const meta = decode(exam.meta);
           return publicExam({ ...exam, meta: { ...meta, format: meta.format ?? (meta.essay ? 'mixed' : 'objective') } });
-        });
+        }).filter(exam => exam.meta.studyKind !== 'short');
       return send({ exams, attempts: attempts.list(owner), institutions, user: publicUser(account) });
+    }
+    const readJson = async (limit) => {
+      const value = await json(req, limit);
+      auth.assertCurrentGuest(owner);
+      return value;
+    };
+    if (/^\/api\/(agenda|notifications)(?:\/|$)/.test(path)) {
+      await agenda.sweep();
+      if (await agenda.handle({ method, path, searchParams, owner, account, readJson, send })) return;
+    }
+    if (path === '/api/friends' || path.startsWith('/api/friends/')) {
+      return send(social.route({ method, path, account, owner, authorization: req.headers.authorization,
+        input: method === 'POST' ? await readJson() : undefined }));
+    }
+    if (path === '/api/community' || path.startsWith('/api/community/')) {
+      return send(await community.route({ method, path, owner, account, searchParams,
+        body: method === 'GET' ? undefined : await readJson() }));
+    }
+    if (path === '/api/question-bank' || path.startsWith('/api/question-bank/')) {
+      return send(await questionBank.route({ method, path, owner, searchParams,
+        input: method === 'POST' ? await readJson() : undefined }));
+    }
+    if (method === 'GET' && path === '/api/pilot') return send({ events: pilot.aggregate(req.headers.authorization) });
+    const instrument = path.match(/^\/api\/attempts\/([\w-]+)\/(annotations|events|insights|practice|replay-open|report-item|reflection|restart)(?:\/([\w-]+))?$/);
+    if (instrument) {
+      const [, id, action, questionId] = instrument;
+      if (method === 'POST' && action === 'restart' && !questionId) return send(attempts.restart(id, owner));
+      const allowed = action === 'annotations' ? questionId && ['GET','PATCH'].includes(method)
+        : !questionId && method === (action === 'insights' ? 'GET' : 'POST');
+      if (!allowed) fail(404, 'Rota de tentativa indisponível.');
+      return send(insights.access({ id, action, questionId, method, owner,
+        input: method === 'GET' ? undefined : await readJson(1024 * 1024) }));
     }
     if (path === '/api/revision' || path.startsWith('/api/revision/')) {
       const input = method === 'GET' ? undefined : await json(req);
@@ -261,7 +344,9 @@ export async function createApp({ directory = resolve('data'), clock = Date.now,
     }
     if (path.startsWith('/api/profile') || path.startsWith('/api/ranking')) {
       attempts.sweep();
-      if (await profiles.handle({ method, path, searchParams, owner, account, authorization: req.headers.authorization, readJson: () => json(req), send })) return;
+      if (await profiles.handle({ method, path, searchParams, owner, account, authorization: req.headers.authorization, contentType: req.headers['content-type'],
+        readJson, readBody: limit => body(req, limit), send,
+        sendMedia(bytes, mime) { res.setHeader('Content-Type', mime); res.end(bytes); } })) return;
     }
     if (method === 'POST' && path === '/api/import') return send(await importExam(req, owner));
     const examMatch = path.match(/^\/api\/exams\/([\w-]+)\/(review|start|booklet|key|page\/\d+)$/);
@@ -345,7 +430,7 @@ export async function createApp({ directory = resolve('data'), clock = Date.now,
       }
       if (method === 'GET' && action === 'key') {
         const { attempt, exam } = attempts.load(id, owner);
-        if (attempt.finished === null) fail(404, 'Gabarito indisponível antes da entrega.');
+        if (!attempts.revealed(attempt)) fail(404, 'Gabarito indisponível antes da liberação.');
         const { answer_key } = db.prepare('SELECT answer_key FROM exams WHERE id=?').get(exam.id);
         if (!answer_key.length) fail(404, 'Gabarito indisponível.');
         res.setHeader('Content-Type', 'application/pdf');
@@ -395,6 +480,8 @@ export async function createApp({ directory = resolve('data'), clock = Date.now,
     try {
       attempts.sweep();
       revision.sweep();
+      community.sweep();
+      Promise.resolve(agenda.sweep()).catch(error => console.error(error.message));
     } catch (error) { console.error(error); }
   }, 1000);
   sweep.unref();

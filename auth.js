@@ -56,7 +56,7 @@ export function publicUser(account) {
   return account ? { name: account.name, email: account.email } : null;
 }
 
-export function createAuth(db, clock) {
+export function createAuth(db, clock, { onClaimGuest, mailer } = {}) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS auth_users (
       id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE,
@@ -69,6 +69,15 @@ export function createAuth(db, clock) {
     );
     CREATE INDEX IF NOT EXISTS auth_sessions_expires ON auth_sessions(expires);
     CREATE TABLE IF NOT EXISTS auth_claimed_guests (id TEXT PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS auth_verified_email (
+      user_id TEXT PRIMARY KEY REFERENCES auth_users(id) ON DELETE CASCADE,
+      verified_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS auth_email_tokens (
+      token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES auth_users(id) ON DELETE CASCADE,
+      purpose TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL,
+      UNIQUE(user_id,purpose)
+    );
     CREATE TABLE IF NOT EXISTS auth_recovery_codes (
       user_id TEXT PRIMARY KEY REFERENCES auth_users(id) ON DELETE CASCADE,
       code_hash TEXT NOT NULL
@@ -91,6 +100,14 @@ export function createAuth(db, clock) {
   const updatePassword = db.prepare('UPDATE auth_users SET salt=?,password_hash=? WHERE id=?');
   const moveExams = db.prepare('UPDATE exams SET owner=? WHERE owner=?');
   const moveAttempts = db.prepare('UPDATE attempts SET owner=? WHERE owner=?');
+  const verifiedEmail = db.prepare('SELECT verified_at FROM auth_verified_email WHERE user_id=?');
+  const setVerified = db.prepare('INSERT OR IGNORE INTO auth_verified_email VALUES(?,?)');
+  const outstandingMail = db.prepare('SELECT created FROM auth_email_tokens WHERE user_id=? AND purpose=?');
+  const storeMail = db.prepare(`INSERT INTO auth_email_tokens VALUES(?,?,?,?,?)
+    ON CONFLICT(user_id,purpose) DO UPDATE SET token_hash=excluded.token_hash,created=excluded.created,expires=excluded.expires`);
+  const findMail = db.prepare('SELECT user_id FROM auth_email_tokens WHERE token_hash=? AND purpose=? AND expires>?');
+  const discardMail = db.prepare('DELETE FROM auth_email_tokens WHERE token_hash=?');
+  const discardRecoveryMail = db.prepare("DELETE FROM auth_email_tokens WHERE user_id=? AND purpose='reset'");
   const dummySalt = randomBytes(16);
   const dummyHash = randomBytes(hashSize);
   const limits = new Map();
@@ -173,6 +190,7 @@ export function createAuth(db, clock) {
         }
         moveExams.run(account.id, identity.guest);
         moveAttempts.run(account.id, identity.guest);
+        onClaimGuest?.(identity.guest, account.id);
       }
       if (identity.session) removeSession.run(identity.session);
       removeExpired.run(now);
@@ -224,6 +242,7 @@ export function createAuth(db, clock) {
     try {
       if (!consumeRecovery.run(account.id, codeHash).changes) fail(401, 'E-mail ou código de recuperação inválido.');
       updatePassword.run(salt, passwordHash, account.id);
+      discardRecoveryMail.run(account.id);
       revokeAccountSessions.run(account.id);
       db.exec('COMMIT');
     } catch (error) {
@@ -234,5 +253,63 @@ export function createAuth(db, clock) {
     return { user: null };
   }
 
-  return { requestIdentity, assertCurrentGuest, logOut, signIn, recoveryStatus, recoveryCode, resetPassword };
+  function emailStatus(identity) {
+    return { available: Boolean(mailer), verified: Boolean(identity.account && verifiedEmail.get(identity.account.id)) };
+  }
+
+  async function sendEmailLink(req, identity, input, purpose) {
+    if (!mailer) fail(503, 'Os envios por e-mail ainda não estão configurados.');
+    if (purpose === 'verify' && !identity.account) fail(401, 'Entre na conta para verificar o e-mail.');
+    const email = purpose === 'verify' ? identity.account.email : validateEmail(input?.email);
+    limit(req.socket.remoteAddress ?? 'local', email, 'email-' + purpose);
+    const account = identity.account?.email === email ? identity.account : findAccount.get(email);
+    const now = clock();
+    const result = { requested: true };
+    if (!account || Boolean(verifiedEmail.get(account.id)) !== (purpose === 'reset')) return result;
+    const previous = outstandingMail.get(account.id, purpose);
+    if (previous && now - previous.created < 60_000) return result;
+    const token = randomBytes(32).toString('base64url');
+    const hash = digest(token);
+    const minutes = purpose === 'verify' ? 60 : 30;
+    storeMail.run(hash, account.id, purpose, now, now + minutes * 60_000);
+    const route = purpose === 'verify' ? 'verificar-email' : 'redefinir-senha';
+    const subject = purpose === 'verify' ? 'Verifique seu e-mail na Notch' : 'Redefina sua senha da Notch';
+    const url = new URL('/#' + route + '?token=' + token, mailer.origin);
+    try {
+      await mailer.send({ to: email, subject, text: subject + ' pelo link abaixo. Ele é válido por ' + minutes + ' minutos.\n\n' + url.href });
+    } catch {
+      discardMail.run(hash);
+      if (purpose === 'verify') fail(503, 'O serviço de e-mail está indisponível no momento.');
+    }
+    return result;
+  }
+
+  async function consumeEmailLink(req, res, identity, input, purpose) {
+    const token = typeof input?.token === 'string' && tokenPattern.test(input.token) ? input.token : '';
+    limit(req.socket.remoteAddress ?? 'local', token, 'email-use-' + purpose);
+    const hash = digest(token);
+    const invalid = () => fail(401, 'O link expirou ou já foi usado. Solicite outro link.');
+    const row = findMail.get(hash, purpose, clock());
+    if (!row) invalid();
+    if (identity.account && identity.account.id !== row.user_id) fail(409, 'Saia da conta atual antes de abrir este link.');
+    const salt = purpose === 'reset' ? randomBytes(16) : null;
+    const passwordHash = salt ? await derive(validatePassword(input?.password, true), salt, hashSize, scryptOptions) : null;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (!findMail.get(hash, purpose, clock()) || !discardMail.run(hash).changes) invalid();
+      if (salt) {
+        updatePassword.run(salt, passwordHash, row.user_id);
+        revokeAccountSessions.run(row.user_id);
+      } else setVerified.run(row.user_id, clock());
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+    if (salt) setCookie(req, res, 'notch_session', '', 0);
+    return salt ? { user: null } : { verified: true };
+  }
+
+  return { requestIdentity, assertCurrentGuest, logOut, signIn, recoveryStatus, recoveryCode, resetPassword,
+    emailStatus, sendEmailLink, consumeEmailLink };
 }

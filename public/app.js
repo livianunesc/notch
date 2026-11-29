@@ -1,3 +1,9 @@
+import { renderFriends } from './social.js';
+import { mountAttemptStudio, closeAttemptStudio, flushAttemptStudio, mountResultStudio } from './attempt-studio.js';
+import { startAttemptEvents, sampleAttemptEvents, recordAnswerEvent, flushAttemptEvents, stopAttemptEvents } from './attempt-events.js';
+import { renderQuestionBank } from './question-bank.js';
+import { createAgendaUI } from './agenda.js';
+import { renderCommunity, closeCommunity } from './community.js';
 import { clockDisplay, clockState, durationText } from './clock.js';
 import { answerState, downloadDraft, localDraft, persistDraft, reconcileDraft } from './exam-session.js';
 import { createStudyViews, returnToCatalog, sessionTitle } from './study.js';
@@ -36,6 +42,7 @@ const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': 
 const date = value => new Intl.DateTimeFormat('pt-BR').format(new Date(value));
 const percent = stat => stat.total ? new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 }).format(stat.correct / stat.total * 100) + '%' : '—';
 const examTitle = sessionTitle;
+const agenda = createAgendaUI({ main, api, icon, escape, toast });
 const link = (href, content, className = 'button secondary') => `<a class="${className}" href="${escape(href)}">${content}</a>`;
 const outbound = (href, text) => `<a class="source" href="${escape(href)}" target="_blank" rel="noopener">${escape(text)} ${icon('external')}</a>`;
 const statusLabels = { correct: 'Acerto', wrong: 'Erro', blank: 'Em branco', invalid: 'Anulada' };
@@ -58,7 +65,7 @@ for (const node of document.querySelectorAll('[data-icon]')) node.innerHTML = ic
 
 async function api(path, method = 'GET', data) {
   const options = { method };
-  if (data instanceof FormData) options.body = data;
+  if (data instanceof FormData || data instanceof Blob) options.body = data;
   else if (data !== undefined) {
     options.headers = { 'Content-Type': 'application/json' };
     options.body = JSON.stringify(data);
@@ -92,6 +99,7 @@ function displayName() {
 
 function accountNavigation() {
   const account = document.querySelector('#account-nav');
+  agenda.mountBell();
   if (!user) {
     account.innerHTML = `${link('#entrar', 'Entrar', 'button account-login')} ${link('#cadastro', 'Criar conta', 'button primary account-register')}`;
     return;
@@ -107,7 +115,12 @@ function accountNavigation() {
   button.onclick = async () => {
     button.disabled = true;
     try {
-      if (active?.finished === null) await saveAttempt();
+      if (active?.finished === null) {
+        await saveAttempt();
+        await flushAttemptStudio(active);
+        await flushAttemptEvents();
+      }
+      await agenda.disconnectPush().catch(() => {});
       ({ user } = await api('/api/auth/logout', 'POST', {}));
       profileData = null;
       profileOwner = null;
@@ -354,6 +367,16 @@ function showAttempt(value) {
   const draft = localDraft(value);
   document.body.classList.toggle('exam-screen', value.finished === null);
   if (value.finished !== null) {
+    stopAttemptEvents();
+    closeAttemptStudio();
+    if (value.awaitingRoom) {
+      main.innerHTML = `<section class="subpage narrow"><div class="panel form-panel"><h1>Prova entregue</h1>
+        <p>O resultado abre quando todos os participantes entregarem ou quando o prazo da sala acabar.</p>
+        <div class="actions">${link('#comunidade/sala/' + value.roomId, 'Voltar à sala', 'button primary')}
+        <button class="button secondary" id="refresh-room-result">Atualizar entrega</button></div></div></section>`;
+      main.querySelector('#refresh-room-result').onclick = render;
+      return;
+    }
     resultView(value);
     if (draft && reconcileDraft(draft, confirmed).changed) {
       const banner = document.createElement('aside');
@@ -379,7 +402,7 @@ function showAttempt(value) {
   const params = new URLSearchParams(location.hash.split('?')[1]);
   main.innerHTML = `<section class="attempt">
     <div class="section-head attempt-head"><div>
-      ${link(returnToCatalog(params), icon('left') + ' Sair da sala', 'back')}
+      ${link(value.roomId ? '#comunidade/sala/' + value.roomId : meta.studyKind === 'short' ? '#banco' : returnToCatalog(params), icon('left') + ' Sair da sala', 'back')}
       <p class="eyebrow dark">${timed ? 'SIMULADO CRONOMETRADO' : 'TREINO LIVRE'}</p>
       <h1>${escape(examTitle(meta))}</h1><p>${escape(meta.version)}${value.repeated ? ' · Repetição' : ''}</p></div>
       <button class="button primary" id="finish">Entregar prova ${icon('arrow')}</button></div>
@@ -421,6 +444,7 @@ function showAttempt(value) {
     const action = active.pausedAt === null ? 'pause' : 'resume';
     button.disabled = true;
     try {
+      await flushAttemptEvents();
       await saveAttempt();
       const updated = await api('/api/attempts/' + active.id + '/' + action, 'POST', {});
       clearInterval(clockInterval);
@@ -436,6 +460,7 @@ function showAttempt(value) {
     document.querySelector('#essay-tab').onclick = () => selectQuestion('essay');
   }
   if (!active.current) active.current = value.questions[0].id;
+  startAttemptEvents(active, offset, api);
   renderQuestion();
   renderMap();
   showDraftConflict();
@@ -496,14 +521,17 @@ function renderMap() {
 }
 
 function questionMaterial(exam, row) {
-  return (row.support ? pageImage(exam, row.support, 'Texto de apoio') : '') +
-    [...(row.context ?? []), ...(row.supportSections ?? [])].map(segment => pageImage(exam, segment.page, 'Texto de apoio', segment)).join('') +
-    pageImage(exam, row.page, 'Questão ' + questionLabel(row), row) +
+  const source = row.source ? { id: row.source.examId } : exam;
+  const label = row.source?.number ?? questionLabel(row);
+  return (row.support ? pageImage(source, row.support, 'Texto de apoio') : '') +
+    [...(row.context ?? []), ...(row.supportSections ?? [])].map(segment => pageImage(source, segment.page, 'Texto de apoio', segment)).join('') +
+    pageImage(source, row.page, 'Questão ' + label, row) +
     (row.continuation ?? []).map(segment =>
-      pageImage(exam, segment.page, 'Continuação da questão ' + row.number, segment)).join('');
+      pageImage(source, segment.page, 'Continuação da questão ' + row.number, segment)).join('');
 }
 
 function pageImage(exam, page, label, row) {
+  if (!page) return row?.text ? `<p class="essay-text">${escape(row.text)}</p>` : '';
   const crop = row?.crop;
   const image = `<img src="/api/exams/${exam.id}/page/${page}" alt="${escape(label)}. Consulte também o PDF original." decoding="async">`;
   const cropStyle = crop ? `style="--ratio:${crop.ratio};--width:${100 / crop.width}%;--left:${-crop.x / crop.width * 100}%;--top:${-crop.y / crop.height * 100}%;"` : '';
@@ -514,6 +542,7 @@ function pageImage(exam, page, label, row) {
 }
 
 function renderQuestion(focus = false) {
+  closeAttemptStudio();
   const panel = document.querySelector('#question');
   const isEssay = active.current === 'essay';
   const blocked = active.pausedAt !== null || endPending || !!conflictDraft;
@@ -534,9 +563,9 @@ function renderQuestion(focus = false) {
     const free = active.mode === 'free';
     panel.innerHTML = `<div class="section-head question-head"><div><p class="eyebrow dark">${escape(row.subject ?? row.area)}</p>
       <h2 tabindex="-1">Questão ${questionLabel(row)}</h2></div><button id="flag" class="button secondary" type="button" aria-pressed="${marked}" ${disabled}>${icon('flag')} <span>${marked ? 'Marcada para revisão' : 'Marcar para revisão'}</span></button></div>
-      ${questionMaterial(active.exam, row)}
+      <div class="studio-reader">${questionMaterial(active.exam, row)}</div>
       ${open ? `<label for="open-answer">Sua resposta</label><textarea id="open-answer" rows="7" maxlength="6000" ${disabled}></textarea>`
-        : `<fieldset class="answers" ${disabled}><legend>Selecione sua resposta</legend>${[...(active.exam.meta.alternatives || 'ABCDE')].map(letter => `<label class="option">
+        : `<fieldset class="answers" ${disabled}><legend>Selecione sua resposta</legend>${[...(row.alternatives || active.exam.meta.alternatives || 'ABCDE')].map(letter => `<label class="option">
           <input type="radio" name="answer" value="${letter}" ${active.answers[row.id] === letter ? 'checked' : ''}>
           <span class="letter">${letter}</span><span>${escape(row.options?.[letter] || '')}</span></label>`).join('')}</fieldset>
         <div class="answer-tools">
@@ -552,6 +581,7 @@ function renderQuestion(focus = false) {
     } else {
       const check = panel.querySelector('#practice-check');
       panel.querySelector('.answers').onchange = event => {
+        if (active.answers[row.id] !== event.target.value) recordAnswerEvent(active, row.id, event.target.value);
         active.answers[row.id] = event.target.value;
         panel.querySelector('#clear').disabled = false;
         if (check) check.disabled = false;
@@ -559,7 +589,7 @@ function renderQuestion(focus = false) {
         renderMap();
         scheduleSave();
       };
-      panel.querySelector('#clear').onclick = () => { delete active.answers[row.id]; renderQuestion(); renderMap(); scheduleSave(); };
+      panel.querySelector('#clear').onclick = () => { recordAnswerEvent(active, row.id, null); delete active.answers[row.id]; renderQuestion(); renderMap(); scheduleSave(); };
       if (check) check.onclick = async () => {
         check.disabled = true;
         try {
@@ -584,6 +614,7 @@ function renderQuestion(focus = false) {
     };
     panel.querySelector('#previous').onclick = () => selectQuestion(active.questions[index - 1].id);
     panel.querySelector('#next').onclick = () => selectQuestion(active.questions[index + 1].id);
+    mountAttemptStudio(panel, { attempt: active, row, api, blocked });
   }
   if (focus) panel.querySelector('h2').focus();
 }
@@ -591,6 +622,7 @@ function renderQuestion(focus = false) {
 function selectQuestion(id) {
   if (active.current === id || active.pausedAt !== null || endPending || conflictDraft) return;
   active.current = id;
+  sampleAttemptEvents(active);
   renderQuestion(true);
   renderMap();
   scheduleSave();
@@ -704,7 +736,12 @@ dialog.addEventListener('close', async () => {
   if (dialog.returnValue !== 'finish') return;
   const button = document.querySelector('#finish');
   if (button) button.disabled = true;
-  try { await saveAttempt(true); }
+  try {
+    const pendingSheets = await flushAttemptStudio(active);
+    if (pendingSheets) throw new Error('Há anotações pendentes. Confira o aviso na questão antes de entregar.');
+    await flushAttemptEvents();
+    await saveAttempt(true);
+  }
   catch (error) { toast(error.message); }
   finally { if (button) button.disabled = false; }
 });
@@ -759,7 +796,8 @@ function resultView(attempt) {
   const discursive = result.discursive ?? [];
   main.innerHTML = `<section class="subpage results">
     <div class="actions">${link('#historico', icon('left') + ' Histórico', 'back')}
-      ${link(returnToCatalog(), 'Voltar às provas', 'back')}</div>
+      ${attempt.roomId ? link('#comunidade/sala/' + attempt.roomId, 'Relatório da sala', 'back')
+        : exam.meta.studyKind === 'short' ? link('#banco', 'Voltar ao banco de questões', 'back') : link(returnToCatalog(), 'Voltar às provas', 'back')}</div>
     <header class="completion-ticket ${standout ? 'earned' : ''}" id="completion">
       <div><p class="ticket-kicker">${attempt.mode === 'free' ? 'Treino livre entregue' : 'Prova entregue'}</p>
         <h1>${escape(examTitle(exam.meta))}</h1>
@@ -778,6 +816,7 @@ function resultView(attempt) {
     <section id="diagnosis" class="panel form-panel" aria-labelledby="diagnosis-title">
       <h2 id="diagnosis-title" tabindex="-1">Acertos nas objetivas</h2>
       ${ratio ? `<div class="result-total"><strong>${ratio}</strong><p>${grade.correct} de ${grade.total} questões válidas</p></div>` : '<p>Sem questões objetivas avaliáveis.</p>'}
+      ${result.originalScore ? `<p>Resultado original na entrega: ${result.originalScore.correct} de ${result.originalScore.total} acertos. O total acima usa o gabarito retificado.</p>` : ''}
       ${change != null ? `<p>${change > 0 ? '+' : ''}${new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 2 }).format(change)} pontos percentuais ante a tentativa comparável anterior.</p>` : ''}
       ${rows.length ? `<div class="diagnosis-counts">${[['correct','Acertos'], ['wrong','Erros'], ['blank','Em branco'], ['invalid','Anuladas']].map(([id, name]) =>
         `<button class="diagnosis-count ${id}" type="button" data-status="${id}"><strong>${grade[id] ?? 0}</strong><span>${name}</span></button>`).join('')}</div>` : ''}
@@ -830,6 +869,7 @@ function resultView(attempt) {
       } finally { select.disabled = false; }
     };
   }
+  const studio = mountResultStudio(main, { attempt, api, questionMaterial: row => questionMaterial(exam, row), labelQuestion: questionLabel });
   const completion = main.querySelector('#completion');
   const skip = main.querySelector('#skip-celebration');
   const jump = selector => {
@@ -843,6 +883,7 @@ function resultView(attempt) {
   };
   main.querySelector('#open-diagnosis').onclick = () => {
     skip.onclick();
+    studio.select('summary');
     jump('#diagnosis-title');
   };
   const fieldset = main.querySelector('.review-filters');
@@ -856,7 +897,9 @@ function resultView(attempt) {
       for (const details of list.querySelectorAll('details')) details.addEventListener('toggle', () => {
         const target = details.querySelector('.review-pdf');
         if (!details.open || target.childElementCount) return;
-        target.innerHTML = questionMaterial(exam, entries.find(entry => entry.id === details.dataset.id));
+        const row = entries.find(entry => entry.id === details.dataset.id);
+        target.innerHTML = questionMaterial(exam, row);
+        studio.bindQuestion(details, row, target);
       });
     };
     fieldset.onchange = update;
@@ -864,6 +907,7 @@ function resultView(attempt) {
     const showOnly = status => {
       fieldset.querySelector('[data-review-filter="result"]').value = status;
       update();
+      studio.select('questions');
       jump('#review-diagnosis h2');
     };
     for (const button of main.querySelectorAll('[data-status]')) button.onclick = () => showOnly(button.dataset.status);
@@ -929,6 +973,26 @@ function saveResultCard(title, ratio, grade, nickname) {
 }
 
 routeVersion = 0;
+function emailLinkView(page, params) {
+  const reset = page === 'redefinir-senha';
+  const token = params.get('token');
+  document.body.classList.toggle('auth-screen', false);
+  main.innerHTML = `<section class="subpage narrow"><form class="panel form-panel">
+    <h1>${reset ? 'Escolha uma nova senha' : 'Verifique seu e-mail'}</h1>
+    ${reset ? '<label>Nova senha<input type="password" name="password" minlength="8" maxlength="256" autocomplete="new-password" required></label>' : ''}
+    <div class="actions"><button class="button primary" type="submit">${reset ? 'Redefinir senha' : 'Confirmar e-mail'}</button>
+    ${link('#recuperacao', 'Voltar à recuperação')}</div><p role="alert" class="form-error"></p></form></section>`;
+  const form = main.querySelector('form');
+  submit(form, async () => {
+    await api('/api/auth/email/' + (reset ? 'reset' : 'verify') + '/complete', 'POST', {
+      token, ...(reset ? { password: form.elements.password.value } : {})
+    });
+    if (reset) user = null;
+    toast(reset ? 'Senha redefinida. Entre novamente.' : 'E-mail verificado.');
+    location.replace(user ? '#recuperacao' : '#entrar');
+  });
+}
+
 async function render() {
   const version = ++routeVersion;
   clearInterval(clockInterval);
@@ -938,6 +1002,9 @@ async function render() {
   stopRevision?.();
   stopRevision = undefined;
   closeSpaceGuide();
+  closeCommunity();
+  closeAttemptStudio();
+  stopAttemptEvents();
   const isCurrent = () => version === routeVersion;
   navigation(page);
   const authPage = page === 'entrar' || page === 'cadastro';
@@ -954,7 +1021,8 @@ async function render() {
       user = session.user;
     }
     if (!user) accountNavigation();
-    if (authPage) {
+    if (page === 'verificar-email' || page === 'redefinir-senha') emailLinkView(page, params);
+    else if (authPage) {
       if (user) {
         location.hash = '#inicio';
         return;
@@ -1014,6 +1082,10 @@ async function render() {
       else if (page === 'preferencias' && user) study.onboardingView(profileData?.profile, params.get('boasvindas') === '1');
       else if (page === 'ranking') await study.rankingView(params, isCurrent);
       else if (page === 'recuperacao') await study.recoveryView(isCurrent);
+      else if (page === 'banco') await renderQuestionBank({ main, api, params, isCurrent, icon, escape, link, toast });
+      else if (page === 'agenda') await agenda.page(params, isCurrent);
+      else if (page === 'amigos') await renderFriends(main, api, { user, escape, link, icon, isCurrent });
+      else if (page === 'comunidade') await renderCommunity(main, api, { route, user, catalog, escape, icon, link, toast, isCurrent });
       else if (page === 'revisao') {
         const { renderRevision, closeRevision } = await import('./revision.js');
         if (!isCurrent()) return;
@@ -1024,7 +1096,15 @@ async function render() {
       else if (page === 'conferir') await importReview(id, version);
       else if (page === 'preparar') prepare(id);
       else if (['catalogo', 'provas'].includes(page)) study.libraryView(params);
-      else study.homeView();
+      else {
+        study.homeView();
+        const slot = document.createElement('div');
+        slot.className = 'agenda-home-slot';
+        const intro = main.querySelector('.study-intro');
+        if (intro) intro.after(slot);
+        else main.append(slot);
+        void agenda.homeCard(slot);
+      }
     }
     if (!isCurrent()) return;
     renderSpaceGuideReturn(main, { page, params });
@@ -1042,4 +1122,5 @@ document.querySelector('#skip-link').onclick = event => {
   main.focus();
 };
 window.addEventListener('hashchange', render);
+window.addEventListener('pageshow', event => { if (event.persisted) void render(); });
 void render();

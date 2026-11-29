@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { createRevisionConfirmations } from './revision-confirmations.js';
 
 const minute = 60_000;
 const modes = ['timer', 'pomodoro', 'stopwatch'];
@@ -118,7 +119,7 @@ function inputs(value) {
   return value;
 }
 
-export function createRevision(db, { clock = Date.now } = {}) {
+export function createRevision(db, { clock = Date.now, findEquivalent, agenda, pilot, canRecordAttempt = () => true } = {}) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS revision_sources (
       attempt_id TEXT PRIMARY KEY, owner TEXT NOT NULL, version TEXT NOT NULL DEFAULT 'legacy'
@@ -126,7 +127,7 @@ export function createRevision(db, { clock = Date.now } = {}) {
     CREATE TABLE IF NOT EXISTS revision_entries (
       id TEXT PRIMARY KEY, owner TEXT NOT NULL, exam_id TEXT NOT NULL, question_id TEXT NOT NULL,
       subject TEXT NOT NULL, state TEXT NOT NULL, first_pending INTEGER, last_wrong INTEGER,
-      last_blank INTEGER, recovered INTEGER, wrong_count INTEGER NOT NULL DEFAULT 0,
+      last_blank INTEGER, recovered INTEGER, recovery_origin TEXT, wrong_count INTEGER NOT NULL DEFAULT 0,
       last_answer TEXT, note TEXT NOT NULL DEFAULT '', UNIQUE(owner, exam_id, question_id)
     );
     CREATE INDEX IF NOT EXISTS revision_entries_owner ON revision_entries(owner,subject,state,first_pending);
@@ -150,6 +151,10 @@ export function createRevision(db, { clock = Date.now } = {}) {
   if (!db.prepare('PRAGMA table_info(revision_sources)').all().some(column => column.name === 'version')) {
     db.exec("ALTER TABLE revision_sources ADD COLUMN version TEXT NOT NULL DEFAULT 'legacy'");
   }
+  if (!db.prepare('PRAGMA table_info(revision_entries)').all().some(column => column.name === 'recovery_origin')) {
+    db.exec('ALTER TABLE revision_entries ADD COLUMN recovery_origin TEXT');
+  }
+  const confirmations = createRevisionConfirmations(db, { clock, findEquivalent, agenda, pilot });
   const receipt = db.prepare('SELECT owner,version FROM revision_sources WHERE attempt_id = ?');
   const saveReceipt = db.prepare(`INSERT INTO revision_sources (attempt_id,owner,version) VALUES (?,?,?)
     ON CONFLICT(attempt_id) DO UPDATE SET version=excluded.version, owner=excluded.owner`);
@@ -167,7 +172,7 @@ export function createRevision(db, { clock = Date.now } = {}) {
     last_answer=CASE WHEN last_wrong IS NULL OR ?1>=last_wrong THEN ?2 ELSE last_answer END,
     last_wrong=MAX(COALESCE(last_wrong,?1),?1), wrong_count=wrong_count+1 WHERE id=?3`);
   const saveBlank = db.prepare('UPDATE revision_entries SET last_blank=MAX(COALESCE(last_blank,?1),?1) WHERE id=?2');
-  const recover = db.prepare(`UPDATE revision_entries SET state='recovered', recovered=?, first_pending=NULL
+  const recover = db.prepare(`UPDATE revision_entries SET state='recovered', recovered=?, recovery_origin=?, first_pending=NULL
     WHERE id=? AND state='pending'`);
   const rowsForOwner = db.prepare(`SELECT * FROM revision_entries WHERE owner=?
     ORDER BY COALESCE(first_pending,last_blank,last_wrong,0), id`);
@@ -188,7 +193,7 @@ export function createRevision(db, { clock = Date.now } = {}) {
   const findOrigin = db.prepare("SELECT entry_id FROM revision_events WHERE origin=? AND kind='attempt'");
   const removeOrigin = db.prepare("DELETE FROM revision_events WHERE origin=? AND kind='attempt'");
   const recalculateEntry = db.prepare(`UPDATE revision_entries SET state=?,first_pending=?,last_wrong=?,
-    last_blank=?,recovered=?,wrong_count=?,last_answer=? WHERE id=?`);
+    last_blank=?,recovered=?,recovery_origin=?,wrong_count=?,last_answer=? WHERE id=?`);
   const findSession = db.prepare('SELECT * FROM revision_sessions WHERE id=? AND owner=?');
   const allSessions = db.prepare('SELECT * FROM revision_sessions WHERE owner=? ORDER BY started DESC');
   const updateClock = db.prepare('UPDATE revision_sessions SET state=?, version=? WHERE id=?');
@@ -197,6 +202,7 @@ export function createRevision(db, { clock = Date.now } = {}) {
 
   function transferOwner(old, owner) {
     if (old === owner || old.startsWith('account:')) return;
+    confirmations.transferBookings(rowsForOwner.all(old).map(row => row.id), old, owner);
     transferSources.run(owner, old);
     transferEntries.run(owner, old);
     transferSessions.run(owner, old);
@@ -206,19 +212,20 @@ export function createRevision(db, { clock = Date.now } = {}) {
     if (!insertEvent.run(entry, origin, kind, result, answer, at).changes) return false;
     if (result === 'wrong') saveWrong.run({ '1': at, '2': answer, '3': entry });
     if (result === 'blank') saveBlank.run({ '1': at, '2': entry });
-    if (result === 'correct') return recover.run(at, entry).changes > 0;
+    if (result === 'correct') return recover.run(at, origin, entry).changes > 0;
     return false;
   }
 
   function replayEntry(id, owner, keys) {
     const entry = findEntry.get(id, owner);
     if (!entry) return;
-    const key = keys.get(entry.question_id);
+    const key = keys.get(entry.exam_id + '/' + entry.question_id);
     let state = 'archived';
     let first = null;
     let lastWrong = null;
     let lastBlank = null;
     let recovered = null;
+    let recoveryOrigin = null;
     let wrongCount = 0;
     let answer = null;
     if (/^[A-E]$/.test(key || '')) {
@@ -240,15 +247,17 @@ export function createRevision(db, { clock = Date.now } = {}) {
         } else if (outcome === 'correct' && state === 'pending') {
           first = null;
           recovered = prior.at;
+          recoveryOrigin = prior.origin;
           state = 'recovered';
         }
       }
     }
-    recalculateEntry.run(state, first, lastWrong, lastBlank, recovered, wrongCount, answer, id);
+    recalculateEntry.run(state, first, lastWrong, lastBlank, recovered, recoveryOrigin, wrongCount, answer, id);
+    confirmations.cancelStale(findEntry.get(id, owner));
   }
 
   function recordAttempt(attempt, exam, sourceQuestions) {
-    if (attempt.finished == null) return;
+    if (attempt.finished == null || !canRecordAttempt(attempt)) return;
     inTransaction(db, () => {
       const version = String(exam.meta?.keyVersion ?? 'legacy');
       const seen = receipt.get(attempt.id);
@@ -262,13 +271,17 @@ export function createRevision(db, { clock = Date.now } = {}) {
         if (row.type === 'discursive' || row.format === 'discursive' || !/^[A-E]$/.test(row.key || '')) continue;
         const answer = answers[row.id] ?? null;
         if (answer === row.key) continue;
-        insertEntry.run(randomUUID(), attempt.owner, exam.id, row.id, subjectFor(row), answer ? 'pending' : 'blank');
-        const entry = findEntryForQuestion.get(attempt.owner, exam.id, row.id);
+        const examId = row.source?.examId ?? exam.id;
+        const questionId = row.source?.questionId ?? row.id;
+        insertEntry.run(randomUUID(), attempt.owner, examId, questionId, subjectFor(row), answer ? 'pending' : 'blank');
+        const entry = findEntryForQuestion.get(attempt.owner, examId, questionId);
         event(entry.id, attempt.id, 'attempt', answer ? 'wrong' : 'blank', answer, attempt.finished);
         if (seen) dirty.add(entry.id);
+        else if (answer) confirmations.cancelStale(findEntry.get(entry.id, attempt.owner));
       }
       if (dirty.size) {
-        const keys = new Map(sourceQuestions.map(row => [row.id, row.key]));
+        const keys = new Map(sourceQuestions.map(row =>
+          [(row.source?.examId ?? exam.id) + '/' + (row.source?.questionId ?? row.id), row.key]));
         for (const id of dirty) replayEntry(id, attempt.owner, keys);
       }
     });
@@ -298,9 +311,11 @@ export function createRevision(db, { clock = Date.now } = {}) {
       const source = exams.get(row.exam_id);
       const question = source?.questions.get(row.question_id);
       if (!question || !/^[A-E]$/.test(question.key || '')) continue;
+      const confirmation = confirmations.summarize(row);
       items.push({
-        id: row.id, examId: row.exam_id, meta: source.meta, question,
-        subject: row.subject, state: row.state, firstPending: row.first_pending, lastWrong: row.last_wrong,
+        id: row.id, examId: row.exam_id, meta: source.meta, question, confirmation,
+        subject: row.subject, state: confirmation?.status === 'confirmed' ? 'confirmed' : row.state,
+        firstPending: row.first_pending, lastWrong: row.last_wrong,
         lastBlank: row.last_blank, recovered: row.recovered, wrongs: row.wrong_count,
         previous: row.last_answer, note: row.note
       });
@@ -309,7 +324,7 @@ export function createRevision(db, { clock = Date.now } = {}) {
   }
 
   function exposeItem(item, finished = false) {
-    const { key, solution, explanation, expected, officialAnswer, ...question } = item.question;
+    const { key, solution, explanation, expected, expectedAnswer, expectedSource, officialAnswer, criteria, ...question } = item.question;
     return { id: item.id, exam: formatExam(item, finished), subject: item.subject, question,
       ...(finished ? { key, previous: item.previous } : {}) };
   }
@@ -318,7 +333,7 @@ export function createRevision(db, { clock = Date.now } = {}) {
     const { exam, question } = exposeItem(item);
     return { id: item.id, exam, subject: item.subject, question,
       state: item.state, firstPending: item.firstPending, lastWrong: item.lastWrong, lastBlank: item.lastBlank,
-      recoveredAt: item.recovered, wrongs: item.wrongs, note: item.note,
+      recoveredAt: item.recovered, wrongs: item.wrongs, note: item.note, confirmation: item.confirmation,
       ...(history ? { trail: findEntryTrail.all(item.id) } : {}) };
   }
 
@@ -331,8 +346,10 @@ export function createRevision(db, { clock = Date.now } = {}) {
     const graded = items.map(item => {
       const answer = answers[item.id] ?? null;
       const status = !answer ? 'blank' : answer === item.question.key ? 'correct' : 'wrong';
-      if (status !== 'blank' && event(item.id, row.id, 'review', status, answer, state.finished)) recovered++;
-      return { id: item.id, status, answer };
+      const refound = status !== 'blank' && event(item.id, row.id, 'review', status, answer, state.finished);
+      if (refound) recovered++;
+      if (status === 'wrong') confirmations.cancelStale(findEntry.get(item.id, row.owner));
+      return { id: item.id, status, answer, ...(refound ? { refound: true } : {}) };
     });
     const outcome = { recovered, items: graded };
     row.finished = state.finished;
@@ -340,6 +357,10 @@ export function createRevision(db, { clock = Date.now } = {}) {
     row.state = encode(state);
     row.version++;
     complete.run(row.state, row.finished, row.outcome, row.version, row.id);
+    if (Object.keys(answers).length) {
+      pilot?.record('revision-complete', row.id, { at: row.finished, guest: !row.owner.startsWith('account:') });
+      agenda?.recordActivity(row.owner, { kind: 'revision-complete', at: row.finished, ref: row.id });
+    }
     return row;
   }
 
@@ -386,7 +407,7 @@ export function createRevision(db, { clock = Date.now } = {}) {
     const subjects = new Map();
     for (const item of items) {
       if (!subjects.has(item.subject)) subjects.set(item.subject, {
-        name: item.subject, pending: 0, recovered: 0, blank: 0, weekly: 0
+        name: item.subject, pending: 0, recovered: 0, confirmed: 0, blank: 0, weekly: 0
       });
       const group = subjects.get(item.subject);
       group[item.state]++;
@@ -402,6 +423,8 @@ export function createRevision(db, { clock = Date.now } = {}) {
         finished: row.finished, recovered: row.outcome ? decode(row.outcome).recovered : 0, focusMs: state.focusMs };
     });
     return { subjects: groups, active: all.filter(row => row.finished === null), history: all.filter(row => row.finished !== null),
+      confirmations: items.filter(item => ['scheduled', 'ready', 'open'].includes(item.confirmation?.status))
+        .map(item => ({ ...item.confirmation, subject: item.subject })).sort((a, b) => a.startsAt - b.startsAt),
       banks: [...new Set(items.map(item => item.meta.exam))].sort(),
       topics: [...new Set(items.flatMap(item => [item.question.topic, ...(item.question.tags || [])].filter(Boolean)))].sort(),
       recommendation: recommended ? { subject: recommended.subject, pending: subjects.get(recommended.subject).pending } : null,
@@ -412,7 +435,7 @@ export function createRevision(db, { clock = Date.now } = {}) {
   function selectItems(owner, input) {
     const requested = Array.isArray(input.ids) ? input.ids.filter(id => typeof id === 'string') : [];
     const pool = itemsFor(owner).filter(item =>
-      (item.state === 'pending' || (input.includeRecovered === true && item.state === 'recovered')) &&
+      (item.state === 'pending' || (input.includeRecovered === true && ['recovered', 'confirmed'].includes(item.state))) &&
       (!input.subject || item.subject === input.subject) &&
       (!input.bank || input.bank === item.meta.exam) &&
       (!input.topic || [item.question.topic, ...(item.question.tags || [])].includes(input.topic)));
@@ -486,6 +509,12 @@ export function createRevision(db, { clock = Date.now } = {}) {
         const item = itemsFor(owner).find(candidate => candidate.id === entry.id);
         if (!item) fail(404, 'Questão indisponível.');
         return notebookItem(item, true);
+      }
+      const confirmationMatch = path.match(/^\/api\/revision\/confirmations\/([\w-]+)(?:\/(schedule|open|answer))?$/);
+      if (confirmationMatch && ((method === 'GET' && !confirmationMatch[2]) || (method === 'POST' && confirmationMatch[2]))) {
+        const entry = findEntry.get(confirmationMatch[1], owner);
+        if (!entry) fail(404, 'Questão indisponível.');
+        return confirmations.act(entry, confirmationMatch[2], method === 'POST' ? inputs(input) : undefined);
       }
       if (path === '/api/revision/sessions' && method === 'POST') return start(owner, inputs(input));
       const match = path.match(/^\/api\/revision\/sessions\/([\w-]+)(?:\/(action))?$/);

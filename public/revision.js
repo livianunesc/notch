@@ -1,7 +1,12 @@
 const minute = 60_000;
 const path = '/api/revision';
 const names = { timer: 'Timer', pomodoro: 'Pomodoro', stopwatch: 'Cronômetro' };
-const labels = { pending: 'Para revisar', recovered: 'Recuperada', blank: 'Em branco' };
+const labels = { pending: 'Pendente', recovered: 'Acertei ao refazer', confirmed: 'Confirmei em questão nova', blank: 'Em branco' };
+const confirmationLabels = {
+  offer: 'Agendar questão nova', scheduled: 'Ver confirmação agendada', ready: 'Abrir questão nova',
+  open: 'Continuar confirmação', confirmed: 'Ver acerto confirmado', incorrect: 'Ver tentativa da questão nova'
+};
+const confirmationUrl = id => '#revisao/confirmar?item=' + encodeURIComponent(id);
 const symbols = {
   Matemática: 'calculator', Biologia: 'leaf', Química: 'flask', Física: 'lightning', História: 'hourglass',
   Geografia: 'earth', Inglês: 'language', Espanhol: 'language', 'Ciências da Natureza': 'leaf',
@@ -77,6 +82,9 @@ function renderShelf(main, data) {
     ${data.mission ? `<section class="review-ticket"><div><b>Missão da semana · ${escape(data.mission.subject)}</b>
       <p>${data.mission.recovered} de ${data.mission.target} questões recuperadas ${data.mission.recovered >= data.mission.target ? '· ★ Selo conquistado' : ''}</p></div>
       ${button(subjectUrl(data.mission.subject), 'Abrir caderno')}</section>` : ''}
+    ${data.confirmations?.length ? `<section class="review-ticket"><div><b>Próximas questões de confirmação</b>
+      <p>${data.confirmations.length} ${data.confirmations.length === 1 ? 'revisão agendada' : 'revisões agendadas'}</p></div>
+      ${button(data.confirmations[0].href, 'Ver próxima questão')}${button('#agenda', 'Abrir agenda')}</section>` : ''}
     <div class="revision-shelf">${subjects.map((subject, index) => {
       const group = summary.get(subject);
       return `<a class="revision-book book-${index % 6}" href="${escape(subjectUrl(subject))}">
@@ -172,6 +180,7 @@ function renderSubject(main, api, subject, entries, token) {
       <h3>Questão ${escape(entry.question.number)} · ${escape(labelExam(entry.exam))}</h3>
       <p>${entry.wrongs} ${entry.wrongs === 1 ? 'erro' : 'erros'} ${entry.lastWrong ? '· último em ' + termDate(entry.lastWrong) : ''}</p>
       ${topicsFor(entry).length ? `<p>${escape(topicsFor(entry).join(' · '))}</p>` : ''}
+      ${['recovered', 'confirmed'].includes(entry.state) ? button(confirmationUrl(entry.id), confirmationLabels[entry.confirmation?.status] ?? 'Ver questão equivalente') : ''}
       ${entry.state === 'blank' ? '<button type="button" class="button secondary" data-add>Adicionar à revisão</button>' : ''}
       <details><summary>Questão, histórico e anotação</summary><div class="revision-material"></div>
         ${entry.trail.length ? `<ul>${entry.trail.map(item => `<li>${termDate(item.at)} · ${item.event === 'add' ? 'Adicionada manualmente' : item.event === 'wrong' ? 'Erro' : item.event === 'correct' ? 'Acerto' : 'Em branco'}
@@ -276,6 +285,7 @@ function renderOutcome(main, view) {
         <summary>Questão ${escape(item.question.number)} · ${escape(labelExam(item.exam))}
           <b>${graded.status === 'correct' ? '✓ Acerto' : graded.status === 'wrong' ? '× Erro' : '— Em branco'}</b></summary>
         <p>Resposta anterior ${escape(item.previous || 'em branco')} · Sua revisão ${escape(graded.answer || 'em branco')} · Gabarito ${escape(item.key)}${source}</p>
+        ${graded.status === 'correct' ? button(confirmationUrl(item.id), 'Confirmar com outra questão') : ''}
         <div class="revision-material"></div>
       </details>`;
     }).join('')}</div>
@@ -622,6 +632,64 @@ function openSession(main, api, view) {
   if (context.dirty) void save(context);
 }
 
+async function renderConfirmation(main, api, id, token) {
+  if (!id) throw new Error('Selecione uma questão do seu caderno.');
+  const route = path + '/confirmations/' + encodeURIComponent(id);
+  function view(data) {
+    if (token !== generation) return;
+    const status = data.status;
+    const item = data.item;
+    const answered = status === 'confirmed' || status === 'incorrect';
+    const formatTime = stamp => new Intl.DateTimeFormat('pt-BR', {
+      dateStyle: 'full', timeStyle: 'short', timeZone: data.zone
+    }).format(stamp);
+    main.innerHTML = `<section class="revision-page">
+      <a class="back" href="${escape(subjectUrl(data.subject))}">← Voltar ao caderno</a>
+      <header class="revision-heading"><p class="revision-label">Revisão espaçada</p>
+      <h1>${status === 'confirmed' ? 'Habilidade confirmada' : 'Confirme em uma questão nova'}</h1>
+      <p>${escape(data.subject)}${data.editorial ? ' · ' + escape(data.editorial.skill) : ''}</p></header>
+      <section class="panel form-panel">
+      ${data.editorial ? `<p>${escape(data.editorial.reason)}</p><p class="muted">Pareamento editorial · ${escape(data.editorial.source)} · ${escape(data.editorial.reviewedAt)}</p>` : ''}
+      ${['invalid', 'unavailable'].includes(status) ? '<p>Ainda não há uma questão equivalente verificada para este item. Você pode continuar a revisão pelo caderno.</p>' : ''}
+      ${status === 'scheduled' ? `<p>Agendada para ${escape(formatTime(data.startsAt))} (${escape(data.zone)}).</p>` : ''}
+      ${status === 'ready' ? '<form data-action="open"><button class="button primary" type="submit">Abrir questão</button><p role="alert"></p></form>' : ''}
+      ${['offer', 'scheduled', 'ready'].includes(status) ? `<form class="friend-form" data-action="schedule">
+        <p>${status === 'offer' ? 'Agende para outro dia. A questão fica disponível no horário marcado.' : 'Reagendar confirmação'}</p>
+        <label>Data e hora no seu aparelho<input type="datetime-local" name="date"></label>
+        <p class="muted">Se deixar o horário em branco, a Notch sugere ${escape(formatTime(data.suggestedAt))}.</p>
+        <div class="actions"><button class="button secondary" type="submit">${status === 'offer' ? 'Agendar' : 'Reagendar'}</button>${button('#agenda', 'Ver agenda')}</div>
+        <p role="alert"></p></form>` : ''}
+      ${item ? `<h2>Questão ${escape(item.question.number)} · ${escape(labelExam(item.exam))}</h2>
+        <div class="revision-material">${material(item)}</div>
+        ${answered ? `<p>${status === 'confirmed' ? 'Você acertou a questão nova.' : 'A resposta ainda precisa de revisão.'}
+          Sua resposta: <strong>${escape(data.mark)}</strong>. Gabarito: <strong>${escape(item.key)}</strong>.</p>
+          ${data.versionAtAnswer !== item.version ? `<p>O gabarito foi retificado. Na entrega era ${escape(data.keyAtAnswer)}.</p>` : ''}
+          ${item.exam.keySource && /^https:\/\//.test(item.exam.keySource) ? `<a class="source" href="${escape(item.exam.keySource)}" target="_blank" rel="noopener">Consultar gabarito oficial</a>` : ''}` :
+          `<form class="friend-form" data-action="answer"><fieldset class="answers"><legend>Sua resposta</legend>
+            ${[...item.exam.alternatives].map(letter => `<label class="option"><input type="radio" name="mark" value="${letter}" required><span class="letter">${letter}</span>
+              <span>${escape(item.question.options?.[letter])}</span></label>`).join('')}</fieldset>
+            <label class="check-field"><input name="guess" type="checkbox"> Respondi por chute</label>
+            <label>Observação particular<textarea name="reason" maxlength="1000" rows="2"></textarea></label>
+            <button class="button primary" type="submit">Conferir minha resposta</button><p role="alert"></p></form>`}` : ''}
+      </section></section>`;
+    for (const form of main.querySelectorAll('[data-action]')) form.onsubmit = async event => {
+      event.preventDefault();
+      const action = form.dataset.action;
+      const fields = new FormData(form);
+      const output = form.querySelector('[role="alert"]');
+      const submit = event.submitter;
+      submit.disabled = true;
+      const data = {};
+      if (action === 'schedule' && fields.get('date')) data.startsAt = new Date(fields.get('date')).getTime();
+      if (action === 'answer') Object.assign(data, { mark: fields.get('mark'), guess: fields.has('guess'), reason: fields.get('reason') });
+      try { view(await api(route + '/' + action, 'POST', data)); }
+      catch (error) { output.textContent = error.message; }
+      finally { submit.disabled = false; }
+    };
+  }
+  view(await api(route));
+}
+
 export async function renderRevision(main, api, id, params = new URLSearchParams()) {
   closeRevision();
   const token = generation;
@@ -630,6 +698,8 @@ export async function renderRevision(main, api, id, params = new URLSearchParams
     if (!id) {
       const data = await api(path);
       if (token === generation) renderShelf(main, data);
+    } else if (id === 'confirmar') {
+      await renderConfirmation(main, api, params.get('item'), token);
     } else if (id === 'materia') {
       const subject = trimName(params.get('nome'));
       if (!subject) throw new Error('Selecione um caderno na estante.');

@@ -19,6 +19,8 @@ export function phaseFor(meta) {
 }
 
 export function sessionTitle(meta) {
+  if (meta.studyKind === 'short') return meta.exam || 'Treino curto';
+  if (!meta.year) return meta.exam || 'Prova própria';
   return bankFor(meta).label + ' ' + meta.year + ' · ' + phaseFor(meta);
 }
 
@@ -205,7 +207,8 @@ export function createStudyViews({ main, api, state, icon, escape, link, toast, 
       .sort((a, b) => b.meta.year - a.meta.year || a.meta.day - b.meta.day || a.meta.institution.localeCompare(b.meta.institution, 'pt-BR'));
     main.innerHTML = `<section class="subpage library" aria-labelledby="library-title">
       <header class="section-head"><div><h1 id="library-title">Provas</h1><p>Escolha uma banca e encontre a sessão que quer treinar.</p></div>
-      ${link('#catalogo?todas=1', 'Ver todas as provas', 'button secondary')}</header>
+      <div class="actions">${link('#banco', 'Banco de questões ' + icon('arrow'), 'button primary')}
+      ${link('#catalogo?todas=1', 'Ver todas as provas')}</div></header>
       <div class="bank-grid" aria-label="Bancas">${Object.entries(banks).map(([id, bank]) => {
         const count = all.filter(exam => exam.meta.institution === id).length;
         return `<a class="bank-choice" href="${catalogRoute({ banca: id })}" aria-label="${escape(bank.label)}"
@@ -271,12 +274,19 @@ export function createStudyViews({ main, api, state, icon, escape, link, toast, 
   function profileCard(profile, personalName) {
     const name = personalName || profile.nickname || profile.handle || 'Estudante';
     return `<header class="profile-cover">
-      ${personalName ? '<span class="student-avatar student-astronaut" aria-hidden="true"><img src="/astronauta.webp" alt="" width="90" height="90"></span>' : `<span class="student-avatar" aria-hidden="true">${avatarLabels[profile.avatar] ?? avatarLabels.estrela}</span>`}
+      ${profile.bannerImage ? `<img class="profile-cover-image" src="${escape(profile.bannerImage)}" alt="">` : ''}
+      ${profile.avatarImage ? `<span class="student-avatar"><img src="${escape(profile.avatarImage)}" alt="" width="90" height="90"></span>` : personalName ? '<span class="student-avatar student-astronaut" aria-hidden="true"><img src="/astronauta.webp" alt="" width="90" height="90"></span>' : `<span class="student-avatar" aria-hidden="true">${avatarLabels[profile.avatar] ?? avatarLabels.estrela}</span>`}
       <div><h1>${escape(name)}</h1>${profile.handle ? `<span class="profile-handle">@${escape(profile.handle)}</span>` : ''}
       ${profile.bio ? `<p>${escape(profile.bio)}</p>` : ''}
       ${profile.goalNote ? `<p><strong>Meta</strong> · ${escape(profile.goalNote)}</p>` : ''}
       <div class="profile-banks">${profileBankIds(profile).map(id => link(catalogRoute({ banca: id }), banks[id].label, 'profile-bank')).join('')}</div></div>
     </header>`;
+  }
+
+  function awardsCard(awards) {
+    return awards.length ? `<section class="panel form-panel"><h2>Conquistas em destaque</h2>
+      <ul class="agenda-awards">${awards.map(award => `<li>${icon('star')}<div><strong>${escape(award.title)}</strong>
+      <p>${escape(award.description)}</p></div></li>`).join('')}</ul></section>` : '';
   }
 
   function pinControls(records, pins) {
@@ -293,7 +303,7 @@ export function createStudyViews({ main, api, state, icon, escape, link, toast, 
       </div></fieldset>`;
   }
 
-  function profileEdit(profile, records) {
+  function profileEdit(profile, records, awards) {
     const goal = profile.goal ?? {};
     const visibility = profile.visibility ?? {};
     main.innerHTML = `<section class="subpage profile-page narrow">
@@ -317,13 +327,44 @@ export function createStudyViews({ main, api, state, icon, escape, link, toast, 
           <label>Alvo<input type="number" name="goal-target" min="1" max="200" value="${escape(goal.target)}"></label>
         </div></fieldset>
         ${pinControls(records, profile.pins ?? [])}
+        ${awards.length ? `<fieldset class="choice-fieldset"><legend>Conquistas em destaque</legend>
+          ${awards.map(award => `<label class="check-field"><input name="award" type="checkbox" value="${escape(award.kind)}" ${profile.awardPins.includes(award.kind) ? 'checked' : ''}> ${escape(award.title)}</label>`).join('')}</fieldset>` : ''}
         <fieldset class="choice-fieldset"><legend>Visibilidade pública</legend>
-        ${Object.entries({ discoverable: 'Permitir que outras pessoas abram meu perfil', bio: 'Mostrar bio', goal: 'Mostrar meta', institutions: 'Mostrar bancas', records: 'Mostrar recordes fixados' }).map(([field, label]) => `<label class="check-field"><input name="visibility" value="${field}" type="checkbox" ${visibility[field] ? 'checked' : ''}> ${label}</label>`).join('')}
+        ${Object.entries({ discoverable: 'Permitir que outras pessoas abram meu perfil', bio: 'Mostrar bio', goal: 'Mostrar meta', institutions: 'Mostrar bancas', records: 'Mostrar recordes fixados', avatar: 'Mostrar foto', banner: 'Mostrar banner', awards: 'Mostrar conquistas fixadas' }).map(([field, label]) => `<label class="check-field"><input name="visibility" value="${field}" type="checkbox" ${visibility[field] ? 'checked' : ''}> ${label}</label>`).join('')}
         <small>Seu e-mail, suas respostas e suas redações ficam privados.</small>
         </fieldset>
         <p class="form-error" role="alert"></p><div class="actions"><button class="button primary" type="submit">Salvar perfil</button>${link('#perfil', 'Cancelar', 'button secondary')}</div>
       </form>
+      ${[['avatar', 'Foto do perfil', '512 KiB'], ['banner', 'Banner', '1,5 MiB']].map(([kind, title, size]) => `
+      <form class="panel form-panel profile-media-form" data-media="${kind}">
+        <h2>${title}</h2><img alt="" ${profile[kind + 'Image'] ? `src="${escape(profile[kind + 'Image'])}"` : 'hidden'}>
+        <label>Escolher imagem <input type="file" name="picture" accept="image/png,image/webp" required></label>
+        <p class="muted">PNG ou WebP estático de até ${size}.</p>
+        <div class="actions"><button class="button secondary" type="submit">Salvar imagem</button>
+        <button class="button secondary" type="button" data-remove ${profile[kind + 'Image'] ? '' : 'hidden'}>Remover imagem</button></div>
+        <p class="form-error" role="alert"></p>
+      </form>`).join('')}
     </section>`;
+    for (const media of main.querySelectorAll('[data-media]')) {
+      const path = '/api/profile/media/' + media.dataset.media;
+      const image = media.querySelector('img');
+      const remove = media.querySelector('[data-remove]');
+      async function saveImage(method) {
+        const value = await api(path, method, method === 'PUT' ? media.elements.picture.files[0] : undefined);
+        if (value.url) image.src = value.url;
+        else image.removeAttribute('src');
+        image.hidden = remove.hidden = !value.url;
+        media.reset();
+        toast(value.url ? 'Imagem salva.' : 'Imagem removida.');
+      }
+      submit(media, () => saveImage('PUT'));
+      remove.onclick = async () => {
+        remove.disabled = true;
+        try { await saveImage('DELETE'); }
+        catch (error) { media.querySelector('[role="alert"]').textContent = error.message; }
+        finally { remove.disabled = false; }
+      };
+    }
     const form = main.querySelector('#profile-form');
     const enableGoal = () => {
       const selected = Boolean(form.elements['goal-institution'].value);
@@ -337,7 +378,7 @@ export function createStudyViews({ main, api, state, icon, escape, link, toast, 
     submit(form, async () => {
       const values = new FormData(form);
       const visible = values.getAll('visibility');
-      const visibility = Object.fromEntries(['discoverable', 'bio', 'goal', 'institutions', 'records'].map(key => [key, visible.includes(key)]));
+      const visibility = Object.fromEntries(['discoverable', 'bio', 'goal', 'institutions', 'records', 'avatar', 'banner', 'awards'].map(key => [key, visible.includes(key)]));
       const goal = values.get('goal-institution') ? {
         institution: values.get('goal-institution'), metric: values.get('goal-metric'), target: Number(values.get('goal-target')),
         ...(values.get('goal-year') ? { year: Number(values.get('goal-year')) } : {}),
@@ -348,7 +389,7 @@ export function createStudyViews({ main, api, state, icon, escape, link, toast, 
         return { metric, attemptId };
       });
       const fields = Object.fromEntries(['preferredName', 'nickname', 'avatar', 'bio', 'goalNote'].map(name => [name, values.get(name)]));
-      await api('/api/profile', 'PATCH', { ...fields, institutions: values.getAll('institutions'), goal, pins, visibility });
+      await api('/api/profile', 'PATCH', { ...fields, institutions: values.getAll('institutions'), goal, pins, visibility, awardPins: values.getAll('award') });
       toast('Perfil salvo.');
       location.hash = '#perfil';
     });
@@ -358,26 +399,27 @@ export function createStudyViews({ main, api, state, icon, escape, link, toast, 
     const { user, profileData, displayName } = state();
     if (!user || !profileData?.profile) {
       main.innerHTML = `<section class="subpage narrow"><h1>Seu perfil</h1><p class="lede">Use uma conta para definir suas metas e levar seu histórico a outros aparelhos.</p>
-        <div class="actions">${link('#entrar', 'Entrar', 'button primary')}${link('#cadastro', 'Criar conta')}${link('#historico', 'Ver histórico neste navegador')}</div></section>`;
+        <div class="actions">${link('#entrar', 'Entrar', 'button primary')}${link('#cadastro', 'Criar conta')}${link('#historico', 'Ver histórico neste navegador')}${link('#agenda', 'Agenda')}</div></section>`;
       return;
     }
-    const { profile, records = [], progress, publicProfile } = profileData;
+    const { profile, records = [], awards = [], progress, publicProfile } = profileData;
     const pins = profileData.pinnedRecords ?? [];
-    if (params.get('editar')) return profileEdit(profile, records);
+    if (params.get('editar')) return profileEdit(profile, records, awards);
     if (params.get('visualizar')) {
       main.innerHTML = `<section class="subpage profile-page">${link('#perfil', icon('left') + ' Voltar ao perfil', 'back')}
-        ${publicProfile?.discoverable ? profileCard(publicProfile) + '<h2>Recordes públicos</h2>' + recordCards(publicProfile.records) : '<p class="empty">Seu perfil está privado.</p>'}</section>`;
+        ${publicProfile?.discoverable ? profileCard(publicProfile) + awardsCard(publicProfile.awards ?? []) + '<h2>Recordes públicos</h2>' + recordCards(publicProfile.records) : '<p class="empty">Seu perfil está privado.</p>'}</section>`;
       return;
     }
     main.innerHTML = `<section class="subpage profile-page">
       ${profileCard(profile, displayName)}
       <div class="actions profile-actions">${link('#perfil?editar=1', 'Editar perfil', 'button primary')}
-      ${link('#perfil?visualizar=1', 'Ver como visitante')}${link('#historico', 'Histórico e progresso')}${link('#recuperacao', 'Segurança')}${link('#guia?voltar=perfil', 'Guia da estrela')}</div>
+      ${link('#amigos', 'Amigos')}${link('#comunidade', 'Grupos privados')}${link('#perfil?visualizar=1', 'Ver como visitante')}${link('#historico', 'Histórico e progresso')}${link('#recuperacao', 'Segurança')}${link('#guia?voltar=perfil', 'Guia da estrela')}</div>
       <section class="profile-goal"><h2>Meta de desempenho</h2>
         ${profile.goal ? `<p>${escape(banks[profile.goal.institution]?.label ?? profile.goal.institution)}
         ${profile.goal.year ? ' · ' + escape(profile.goal.year) : ''}${profile.goal.area ? ' · ' + escape(profile.goal.area) : ''} · Alvo ${number(profile.goal.target)}${profile.goal.metric === 'percent' ? '%' : ' acertos'}</p>
         ${progress?.exam ? `<progress max="${escape(profile.goal.target)}" value="${escape(progress.value)}" aria-label="Progresso da meta"></progress><p>${number(progress.value)}${profile.goal.metric === 'percent' ? '%' : ' acertos'} · ${escape(sessionTitle(progress.exam.meta))}</p>` : '<p>Aguardando uma tentativa compatível com a meta.</p>'}`
         : `<p>Defina um total de acertos ou um percentual para acompanhar.</p>${link('#perfil?editar=1', 'Definir meta', 'source')}`}</section>
+      ${awardsCard(awards.filter(award => profile.awardPins.includes(award.kind)))}
       <section class="profile-records"><h2>Recordes fixados</h2>${recordCards(pins)}</section>
     </section>`;
   }
@@ -387,6 +429,7 @@ export function createStudyViews({ main, api, state, icon, escape, link, toast, 
     if (!isCurrent()) return;
     main.innerHTML = `<section class="subpage profile-page">${link('#ranking', icon('left') + ' Voltar ao ranking', 'back')}
       ${profileCard(profile)}
+      ${awardsCard(profile.awards ?? [])}
       ${profile.records?.length ? '<section class="profile-records"><h2>Recordes públicos</h2>' + recordCards(profile.records) + '</section>' : ''}
     </section>`;
   }
@@ -394,12 +437,17 @@ export function createStudyViews({ main, api, state, icon, escape, link, toast, 
   function historyView() {
     const { catalog, profileData } = state();
     const attempts = profileData?.history ?? catalog.attempts;
-    const chartBanks = [...new Set(attempts.filter(item => item.result?.overall.total > 0).map(item => item.exam.meta.institution))];
+    const chartSessions = new Map();
+    const comparisonFor = item => [item.comparison ?? item.exam.id, item.language ?? '', item.mode].join('|');
+    for (const attempt of attempts.filter(item => item.result?.overall.total > 0)) {
+      const language = attempt.language === 'es' ? ' · Espanhol' : attempt.language === 'en' ? ' · Inglês' : '';
+      chartSessions.set(comparisonFor(attempt), sessionTitle(attempt.exam.meta) + language + ' · ' + modeLabel(attempt.mode));
+    }
     main.innerHTML = `<section class="subpage history-page">
       ${link('#perfil', icon('left') + ' Voltar ao perfil', 'back')}
       <h1>Histórico e progresso</h1>
-      ${chartBanks.length ? `<div class="panel form-panel chart-panel"><h2>Evolução nas objetivas</h2>
-        <label>Banca<select id="history-chart-bank">${chartBanks.map(id => `<option value="${escape(id)}">${escape(banks[id]?.label ?? id)}</option>`).join('')}</select></label>
+      ${chartSessions.size ? `<div class="panel form-panel chart-panel"><h2>Evolução nas objetivas</h2>
+        <label>Sessão comparável<select id="history-chart-bank">${[...chartSessions].map(([id, label]) => `<option value="${escape(id)}">${escape(label)}</option>`).join('')}</select></label>
         <div id="history-chart"></div></div>` : ''}
       <div class="history-list">${attempts.map(attempt => {
         const total = attempt.result?.overall.total;
@@ -415,7 +463,7 @@ export function createStudyViews({ main, api, state, icon, escape, link, toast, 
     const select = main.querySelector('#history-chart-bank');
     if (!select) return;
     function chart() {
-      const entries = attempts.filter(item => item.exam.meta.institution === select.value && item.result?.overall.total > 0).reverse();
+      const entries = attempts.filter(item => comparisonFor(item) === select.value && item.result?.overall.total > 0).reverse();
       const points = entries.map(({ result }, index) => [20 + index * 520 / Math.max(1, entries.length - 1), 132 - 112 * result.overall.correct / result.overall.total]);
       main.querySelector('#history-chart').innerHTML = `<svg class="score-chart" role="img" aria-label="Gráfico de percentual de acertos. A tabela abaixo tem os mesmos valores." viewBox="0 0 560 152">
         <path d="M20 20H540M20 76H540M20 132H540" stroke="#dcdad2" fill="none"/>
@@ -489,7 +537,7 @@ export function createStudyViews({ main, api, state, icon, escape, link, toast, 
         ${link(rankingRoute(new URLSearchParams([...filters].filter(([key]) => key !== 'page'))), 'Ver líderes', 'source')}</section>` : ''}
       <div class="table-wrap panel"><table class="ranking-table ${isResults ? 'result-ranks' : 'general-ranks'}"><thead>
       ${isResults ? '<tr><th>Aluno</th><th>Prova</th><th>Modo</th><th>Objetivas</th><th>Duração</th><th>Data</th></tr>' : '<tr><th>Posição</th><th>Aluno</th><th>Pontos</th><th>Sessões</th><th>Detalhes</th></tr>'}</thead><tbody>
-      ${rows.length ? isResults ? rows.map(row => `<tr><td data-label="Aluno">${student(row)}</td><td data-label="Prova">${escape(sessionTitle(row.exam.meta))}${row.repeated ? '<small class="rank-repeat">Repetição</small>' : ''}</td><td data-label="Modo">${modeLabel(row.mode)}</td><td data-label="Objetivas">${resultStatus(row)}</td><td data-label="Duração">${row.elapsedMs == null ? '—' : limitFormat(row.elapsedMs)}</td><td data-label="Data">${dateTime(row.finished)}</td></tr>`).join('') : rows.map(rankingRow).join('') : `<tr><td colspan="${isResults ? 6 : 5}">Nenhum registro com esses filtros.</td></tr>`}
+      ${rows.length ? isResults ? rows.map(row => `<tr><td data-label="Aluno">${student(row)}</td><td data-label="Prova">${escape(sessionTitle(row.exam.meta))}${row.repeated ? '<small class="rank-repeat">Repetição</small>' : '<small class="rank-repeat">Primeira tentativa</small>'}</td><td data-label="Modo">${modeLabel(row.mode)}</td><td data-label="Objetivas">${resultStatus(row)}</td><td data-label="Duração">${row.elapsedMs == null ? '—' : limitFormat(row.elapsedMs)}</td><td data-label="Data">${dateTime(row.finished)}</td></tr>`).join('') : rows.map(rankingRow).join('') : `<tr><td colspan="${isResults ? 6 : 5}">Nenhum registro com esses filtros.</td></tr>`}
       </tbody></table></div>
       <div class="actions pagination">${page > 1 ? link(move(-1), 'Anterior') : ''}<span>Página ${page} de ${pages}</span>${page < pages ? link(move(1), 'Próxima') : ''}</div>
       <dialog id="rank-breakdown"><form method="dialog"><button class="button secondary">Fechar</button></form><div class="rank-breakdown-content"></div></dialog>
@@ -516,18 +564,30 @@ export function createStudyViews({ main, api, state, icon, escape, link, toast, 
 
   async function recoveryView(isCurrent) {
     const { user } = state();
-    const settings = user ? await api('/api/auth/recovery') : null;
+    const [settings, email] = await Promise.all([user ? api('/api/auth/recovery') : null, api('/api/auth/email')]);
     if (!isCurrent()) return;
     main.innerHTML = `<section class="subpage narrow">${link(user ? '#perfil' : '#entrar', icon('left') + ' Voltar', 'back')}
       <h1>Recuperação de acesso</h1>
-      <form class="panel form-panel" id="recovery-form">${user
-        ? `<p>${settings?.configured ? 'Você já tem um código de recuperação.' : 'Gere um código para recuperar a conta caso esqueça a senha.'} O novo código aparece uma vez e substitui o anterior. Nenhum e-mail será enviado.</p>
+      <form id="email-access" class="panel form-panel"><h2>E-mail de recuperação</h2>
+        ${user ? `<p>${email.verified ? 'Seu e-mail está verificado.' : 'Confirme seu e-mail para poder recuperar a senha.'}</p>`
+          : '<label>E-mail cadastrado<input name="email" type="email" autocomplete="email" required></label>'}
+        ${email.available && !email.verified ? `<button class="button primary" type="submit">${user ? 'Enviar link de verificação' : 'Solicitar link de recuperação'}</button>` : ''}
+        ${!email.available ? '<p class="muted">O envio por e-mail está indisponível. Você pode usar o código de recuperação abaixo.</p>' : ''}
+        <p class="form-error" role="alert"></p><p role="status"></p></form>
+      <form class="panel form-panel" id="recovery-form"><h2>Código de recuperação</h2>${user
+        ? `<p>${settings?.configured ? 'Você já tem um código de recuperação.' : 'Gere um código para recuperar a conta caso esqueça a senha.'} O novo código aparece uma vez e substitui o anterior.</p>
           <label>Confirme sua senha atual<input type="password" name="password" required autocomplete="current-password"></label>
           <p id="recovery-code" class="recovery-code" aria-live="polite"></p>`
         : `<label>E-mail<input type="email" name="email" required autocomplete="email"></label>
           <label>Código de recuperação<input name="code" required autocomplete="one-time-code"></label>
           <label>Nova senha<input type="password" name="password" minlength="8" maxlength="256" required autocomplete="new-password"></label>`}
         <p class="form-error" role="alert"></p><button type="submit" class="button primary">${user ? 'Gerar código' : 'Redefinir senha'}</button></form></section>`;
+    const emailForm = main.querySelector('#email-access');
+    if (emailForm.querySelector('button')) submit(emailForm, async () => {
+      await api('/api/auth/email/' + (user ? 'verify' : 'reset') + '/request', 'POST', Object.fromEntries(new FormData(emailForm)));
+      emailForm.querySelector('[role="status"]').textContent = user ? 'Confira sua caixa de entrada.' :
+        'Se o endereço estiver verificado, você receberá um link para recuperar a senha.';
+    });
     const form = main.querySelector('#recovery-form');
     submit(form, async () => {
       if (user) {

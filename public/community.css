@@ -1,0 +1,38 @@
+.community-page { display: grid; gap: 1rem; }
+.community-ticket { position: relative; border-radius: 22px; border: 1px solid var(--line); background: var(--pale); padding: clamp(1rem, 4vw, 2rem); overflow: hidden; }
+.community-ticket h1 { max-width: 85%; overflow-wrap: anywhere; }
+.community-ticket .ticket-notch { opacity: .45; }
+.community-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: .85rem; }
+.community-list-card { padding: 1rem; display: grid; gap: .55rem; align-content: start; }
+.community-card-top, .community-room-meta, .community-inline-form { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; }
+.community-members, .community-presence, .community-error-list, .friend-list { list-style: none; padding: 0; display: grid; gap: .6rem; }
+.community-members li, .community-presence li, .friend-list li { display: flex; align-items: center; justify-content: space-between; gap: .6rem; flex-wrap: wrap; padding: .5rem 0; border-bottom: 1px solid var(--line); }
+.community-form, .community-review-form { display: grid; gap: .65rem; }
+.community-chip { display: inline-flex; align-items: center; border-radius: 99px; padding: .2rem .55rem; background: var(--pale); color: var(--accent); font-size: .85rem; font-weight: 700; }
+.community-clock, .community-place { font-variant-numeric: tabular-nums; font-weight: 800; }
+.community-drawing { display: block; background: #fff; width: min(100%, 28rem); border: 1px solid var(--line); border-radius: 10px; margin-block: .5rem; }
+.community-page h2, .community-page h3 { overflow-wrap: anywhere; }
+.community-ranking table, .community-areas table { min-width: min(100%, 28rem); }
+.profile-cover { position: relative; isolation: isolate; overflow: hidden; }
+.profile-cover-image { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: .4; z-index: -1; }
+.profile-cover .student-avatar img { border-radius: inherit; object-fit: cover; width: 100%; height: 100%; }
+.profile-media-form { margin-block: 1rem; }
+.profile-media-form img { display: block; object-fit: cover; width: min(100%, 16rem); max-height: 9rem; border-radius: 10px; margin-block: .45rem; }
+.friend-code { font-weight: 750; overflow-wrap: anywhere; }
+.friend-form { display: grid; gap: .65rem; }
+.community-ranking { list-style: none; padding: 0; display: grid; gap: .55rem; }
+.community-ranking li {
+  display: grid;
+  grid-template-columns: 2.2rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .5rem;
+  min-height: 44px;
+  padding: .45rem .6rem;
+  border-radius: 10px;
+  background: var(--pale);
+}
+.community-ranking li strong { overflow-wrap: anywhere; }
+.community-areas { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: .8rem; }
+.community-areas article { border: 1px solid var(--line); border-radius: 14px; padding: .7rem; }
+.community-areas meter { width: 100%; height: 1rem; }
+.community-areas h3, .community-areas p { margin-block: .35rem; }
